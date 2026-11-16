@@ -3,6 +3,7 @@ import { getApiBaseUrl } from "./client"
 export interface VirtualAccountView {
   account_id: string
   app_name: string
+  public_account_id?: string
   display_name: string
   home_region: string
   quota_bytes_total: number
@@ -265,6 +266,7 @@ export interface AccountApplication {
   reject_reason: string
   account_id: string
   init_error: string
+  client_secret_delivery?: "open" | "missing" | "expired"
 }
 
 export interface ApplicationPageResult {

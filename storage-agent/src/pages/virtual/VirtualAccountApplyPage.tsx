@@ -5,6 +5,7 @@ import {
   approveAccountApplication,
   createAccountApplication,
   deliverAccountSecret,
+  fetchConsoleSession,
   listAccountApplications,
   rejectAccountApplication,
   retryAccountInit,
@@ -12,6 +13,7 @@ import {
   withdrawAccountApplication,
   VirtualStorageApiError,
   type AccountApplication,
+  type ConsoleAccount,
 } from "../../api/virtualStorage"
 import { showErrorToast, showSuccessToast } from "../../api/toast"
 import { BrandLoading } from "../../components/BrandLoading"
@@ -40,7 +42,25 @@ const INIT_LABEL: Record<string, string> = {
 }
 
 function messageOf(error: unknown) {
-  return error instanceof VirtualStorageApiError ? error.message : "请求失败"
+  if (error instanceof VirtualStorageApiError) return error.message
+  if (error instanceof Error && error.message) return error.message
+  return "请求失败"
+}
+
+function revisionOf(accounts: ConsoleAccount[], item: AccountApplication): number | undefined {
+  const match = accounts.find((account) => {
+    const publicId = account.public_account_id || account.app_name
+    return (Boolean(item.public_account_id) && publicId === item.public_account_id)
+      || (Boolean(item.account_id) && account.account_id === item.account_id)
+  })
+  if (!match || !Number.isInteger(match.revision) || match.revision < 0) return undefined
+  return match.revision
+}
+
+function deliveryNote(state: AccountApplication["client_secret_delivery"]) {
+  if (state === "expired") return "管理密钥交付窗口已结束。请使用「重新生成密钥」，新密钥只显示一次。"
+  if (state === "missing") return "没有可领取的管理密钥。请使用「重新生成密钥」，新密钥只显示一次。"
+  return "当前无法确认交付窗口。请使用「重新生成密钥」，不要领取。"
 }
 
 function StatusPill({ active, label }: { active?: boolean; label: string }) {
@@ -75,7 +95,6 @@ export default function VirtualAccountApplyPage() {
   const [approveTarget, setApproveTarget] = useState<AccountApplication | null>(null)
   const [rotateTarget, setRotateTarget] = useState<AccountApplication | null>(null)
   const [busyId, setBusyId] = useState("")
-  const [accountRevision, setAccountRevision] = useState<Record<string, number>>({})
   useDocumentTitle("虚拟账号申请")
 
   const load = useCallback(async () => {
@@ -137,6 +156,32 @@ export default function VirtualAccountApplyPage() {
       await load()
     } catch (caught) {
       showErrorToast(messageOf(caught))
+      await load()
+    } finally {
+      setBusyId("")
+    }
+  }
+
+  async function readAccountRevision(item: AccountApplication) {
+    if (!token) return undefined
+    const session = await fetchConsoleSession(token)
+    return revisionOf(session.accounts, item)
+  }
+
+  async function prepareRotate(item: AccountApplication) {
+    if (!token || busyId) return
+    setBusyId(item.application_id)
+    try {
+      const revision = await readAccountRevision(item)
+      if (revision === undefined) {
+        showErrorToast("没有读到这个账号的版本，不能重新生成")
+        await load()
+        return
+      }
+      setRotateTarget(item)
+    } catch (caught) {
+      showErrorToast(messageOf(caught))
+      await load()
     } finally {
       setBusyId("")
     }
@@ -250,29 +295,32 @@ export default function VirtualAccountApplyPage() {
                         {item.init_status === "failed" ? "重试初始化" : "继续初始化"}
                       </Button>
                     ) : null}
+                    {item.init_status === "active" && item.client_secret_delivery !== "open" ? (
+                      <p className="w-full text-left text-xs text-muted-foreground">{deliveryNote(item.client_secret_delivery)}</p>
+                    ) : null}
+                    {item.init_status === "active" && item.client_secret_delivery === "open" ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7"
+                        disabled={busy}
+                        onClick={() => void runRowAction(
+                          item.application_id,
+                          async () => {
+                            const result = await deliverAccountSecret(token || "", item.public_account_id)
+                            await showSecret(result.client_secret)
+                          },
+                          "密钥已准备好，只显示这一次",
+                        )}
+                      >
+                        领取密钥
+                      </Button>
+                    ) : null}
                     {item.init_status === "active" ? (
-                      <>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-7"
-                          disabled={busy}
-                          onClick={() => void runRowAction(
-                            item.application_id,
-                            async () => {
-                              const result = await deliverAccountSecret(token || "", item.public_account_id)
-                              await showSecret(result.client_secret)
-                            },
-                            "密钥已准备好，只显示这一次",
-                          )}
-                        >
-                          领取密钥
-                        </Button>
-                        <Button type="button" size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => setRotateTarget(item)}>
-                          重新生成密钥
-                        </Button>
-                      </>
+                      <Button type="button" size="sm" variant="outline" className="h-7" disabled={busy} onClick={() => void prepareRotate(item)}>
+                        重新生成密钥
+                      </Button>
                     ) : null}
                   </div>
                 </CardContent>
@@ -379,16 +427,18 @@ export default function VirtualAccountApplyPage() {
       {rotateTarget ? (
         <Modal title="确认重新生成密钥" onClose={() => setRotateTarget(null)}>
           <div className="space-y-4 text-sm">
-            <p className="text-[13px] text-muted-foreground">重新生成后，旧密钥和已发出的 token 会立即失效。新密钥只显示一次。</p>
+            <p className="text-[13px] text-muted-foreground">重新生成后，旧的账号管理密钥和已发出的刷新令牌会立即失效。租户 API 密钥不受影响。新的管理密钥只显示一次。</p>
             <DialogFooter>
               <Button type="button" variant="outline" size="sm" onClick={() => setRotateTarget(null)}>取消</Button>
               <Button type="button" size="sm" onClick={() => {
                 const target = rotateTarget
                 setRotateTarget(null)
-                const revision = accountRevision[target.public_account_id] ?? 0
                 void runRowAction(target.application_id, async () => {
+                  const revision = await readAccountRevision(target)
+                  if (revision === undefined) {
+                    throw new Error("没有读到这个账号的版本，不能重新生成")
+                  }
                   const result = await rotateAccountSecret(token || "", target.public_account_id, revision)
-                  setAccountRevision((current) => ({ ...current, [target.public_account_id]: result.revision }))
                   await showSecret(result.client_secret)
                 }, "新密钥已生成")
               }}>确认重新生成</Button>
