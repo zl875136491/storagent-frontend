@@ -20,6 +20,7 @@ pipeline {
     environment {
         HARBOR_REGISTRY = 'harbor.1oa.com.cn'
         IMAGE_REPOSITORY = 'harbor.1oa.com.cn/storagent/storagent_frontend'
+        NPM_REGISTRY = 'https://registry.npmmirror.com'
         // Registry token requests must use the proxied Docker daemon network path.
         BUILDKIT_NO_CLIENT_TOKEN = 'true'
         // One outbound proxy for npm. Both spellings are set because Docker and
@@ -78,6 +79,7 @@ docker build \
   --build-arg "https_proxy=${https_proxy}" \
   --build-arg "NO_PROXY=${NO_PROXY}" \
   --build-arg "no_proxy=${no_proxy}" \
+  --build-arg "NPM_CONFIG_REGISTRY=${NPM_REGISTRY}" \
   --build-arg STORAGENT_API_SERVERS \
   --tag "${CI_IMAGE_REF}" \
   .
@@ -108,6 +110,7 @@ docker build \
   --build-arg "https_proxy=${https_proxy}" \
   --build-arg "NO_PROXY=${NO_PROXY}" \
   --build-arg "no_proxy=${no_proxy}" \
+  --build-arg "NPM_CONFIG_REGISTRY=${NPM_REGISTRY}" \
   --build-arg STORAGENT_API_SERVERS \
   --build-arg "VCS_REF=${FRONTEND_GIT_COMMIT}" \
   --tag "${IMAGE_REF}" \

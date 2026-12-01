@@ -10,7 +10,8 @@ ARG NO_PROXY
 ARG http_proxy
 ARG https_proxy
 ARG no_proxy
-RUN npm ci
+ARG NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+RUN npm ci --registry="${NPM_CONFIG_REGISTRY}"
 
 COPY storage-agent/ ./
 
