@@ -76,6 +76,7 @@ fi
 
 curl -fsS http://127.0.0.1/healthz
 curl -fsS http://127.0.0.1/server/local/ready
+curl -fsS http://127.0.0.1/api/virtual-storage/v1/ready
 curl -fsS http://127.0.0.1/server/bj/ready
 curl -fsS http://127.0.0.1/server/tj/ready
 curl -fsS http://127.0.0.1/ >/dev/null

@@ -13,9 +13,13 @@ loopback-only Docker publication at `127.0.0.1:8080` and proxies backend paths:
 | `/server/ks/` | Kunshan backend |
 | `/server/sz/` | Shenzhen backend |
 | `/server/hz/` | Hangzhou backend |
+| `/oauth2/` | Local backend OAuth2 endpoints (`127.0.0.1:6783/oauth2/`) |
+| `/api/virtual-storage/` | Local backend virtual storage endpoints (`127.0.0.1:6783/api/virtual-storage/`) |
 
-`proxy_pass` routes include a trailing slash, so Nginx removes the selected
-`/server/{region}/` prefix before forwarding the backend request.
+`proxy_pass` routes under `/server/{region}/` include a trailing slash, so Nginx
+removes the prefix before forwarding. `/oauth2/` and `/api/virtual-storage/` omit
+the trailing slash so external APPS and tenant SDKs can target `https://stor.1oa.com.cn`
+directly; non-home regions forward transparently in backend.
 
 ## Deployment package
 
