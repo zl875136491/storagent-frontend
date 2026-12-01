@@ -18,8 +18,8 @@ pipeline {
     }
 
     environment {
-        HARBOR_REGISTRY = '10.17.158.118'
-        IMAGE_REPOSITORY = '10.17.158.118/storagent/storagent_frontend'
+        HARBOR_REGISTRY = 'harbor.1oa.com.cn'
+        IMAGE_REPOSITORY = 'harbor.1oa.com.cn/storagent/storagent_frontend'
         // Registry token requests must use the proxied Docker daemon network path.
         BUILDKIT_NO_CLIENT_TOKEN = 'true'
         // One outbound proxy for npm. Both spellings are set because Docker and
