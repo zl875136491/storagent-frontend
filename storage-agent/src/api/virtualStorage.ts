@@ -78,7 +78,7 @@ async function request<T>(path: string, credential: string, init: RequestInit = 
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json")
   }
-  const response = await fetch(path, { ...init, headers })
+  const response = await fetch(`${getApiBaseUrl()}${path}`, { ...init, headers })
   if (!response.ok) throw await parseError(response)
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -152,9 +152,12 @@ export function revokeTenantKey(appName: string, credential: string, tenantId: s
 }
 
 export async function listTenantObjects(tenantId: string, apiKey: string) {
-  const response = await fetch(`/api/virtual-storage/v1/tenants/${encodeURIComponent(tenantId)}/objects`, {
-    headers: { "X-API-Key": apiKey },
-  })
+  const response = await fetch(
+    `${getApiBaseUrl()}/api/virtual-storage/v1/tenants/${encodeURIComponent(tenantId)}/objects`,
+    {
+      headers: { "X-API-Key": apiKey },
+    },
+  )
   if (!response.ok) throw await parseError(response)
   return response.json() as Promise<{ objects: unknown[] }>
 }
