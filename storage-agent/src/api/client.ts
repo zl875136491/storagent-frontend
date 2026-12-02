@@ -417,6 +417,32 @@ export interface ReplicationStatusReason {
 export type ReplicationResyncStatus =
   "idle" | "running" | "completed" | "partial" | "failed" | "unknown";
 
+export type HistoricalFailureState =
+  "none" | "historical_only" | "verified_by_resync" | "active_or_unresolved";
+
+export interface ReplicationReadinessRegion {
+  region: string;
+  object_count: number;
+  readiness_percent: number;
+  compliant: boolean;
+}
+
+export interface ReplicationReadinessEstimate {
+  available: boolean;
+  method: string;
+  target_percent: number;
+  watermark_at: string | null;
+  cutoff_buffer_seconds: number;
+  baseline_object_count: number;
+  min_region_object_count: number;
+  readiness_percent: number | null;
+  compliant: boolean | null;
+  covered_region_count: number;
+  expected_region_count: number;
+  message: string;
+  regions: ReplicationReadinessRegion[];
+}
+
 export interface ReplicationTargetMetric {
   source: string;
   target: string;
@@ -437,6 +463,12 @@ export interface ReplicationTargetMetric {
   recent_failed_count: number;
   recent_failed_bytes: number;
   current_rate_bps: number;
+  historical_failure_state?: HistoricalFailureState;
+  mrf_dropped_count?: number;
+  readiness_percent?: number | null;
+  readiness_compliant?: boolean | null;
+  readiness_object_count?: number | null;
+  readiness_baseline_count?: number | null;
   resync_status?: ReplicationResyncStatus;
   resync_reset_id?: string;
   resync_started_at?: string | null;
@@ -463,6 +495,7 @@ export interface ReplicationSourceMetric {
   recent_failed_count: number;
   recent_failed_bytes: number;
   mrf_failed_last_5m: number;
+  mrf_dropped_since_uptime?: number;
   retries_total: number;
   current_rate_bps: number;
   expected_target_count: number;
@@ -476,6 +509,7 @@ export interface ReplicationBucketMetric {
   status: StorageOperationHealth;
   status_reasons?: ReplicationStatusReason[];
   sources: ReplicationSourceMetric[];
+  readiness?: ReplicationReadinessEstimate | null;
 }
 
 export interface ReplicationOperationsResponse {
@@ -498,6 +532,7 @@ export interface ReplicationOperationsResponse {
     recent_failed_bytes: number;
     mrf_failed_last_5m: number;
     current_rate_bps: number;
+    readiness?: ReplicationReadinessEstimate | null;
   };
   buckets: ReplicationBucketMetric[];
 }
@@ -606,6 +641,11 @@ export interface ClusterHealthItem {
   critical_disks: number;
   health_reasons: string[];
   drives: ClusterDriveHealth[];
+  readiness_percent?: number | null;
+  readiness_compliant?: boolean | null;
+  readiness_object_count?: number | null;
+  readiness_baseline_count?: number | null;
+  readiness_watermark_at?: string | null;
 }
 
 export interface ClusterHealthResponse {
@@ -628,6 +668,7 @@ export interface ClusterHealthResponse {
     raw_used_bytes: number;
     logical_usage_bytes: number;
     object_count: number;
+    readiness?: ReplicationReadinessEstimate | null;
   };
   clusters: ClusterHealthItem[];
 }

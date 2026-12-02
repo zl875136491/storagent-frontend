@@ -47,6 +47,7 @@ import {
   type UnmanagedBucketItem,
   type UnmanagedBucketOperationsResponse,
   type ReplicationOperationsResponse,
+  type ReplicationReadinessEstimate,
   type ReplicationSourceMetric,
   type ReplicationStatusReason,
   type ReplicationTargetMetric,
@@ -484,12 +485,45 @@ type ActionNotice = {
   description: string
 }
 
+function formatReadinessPercent(value?: number | null): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—"
+  return `${value >= 100 ? value.toFixed(1) : value.toFixed(2)}%`
+}
+
+function readinessStatusMeta(readiness?: ReplicationReadinessEstimate | null) {
+  if (!readiness || !readiness.available || readiness.readiness_percent == null) {
+    return { label: "待同步", className: "text-muted-foreground bg-muted" }
+  }
+  if (readiness.compliant) {
+    return {
+      label: `≥${readiness.target_percent}% 达标`,
+      className: "text-emerald-700 bg-emerald-500/10 dark:text-emerald-300",
+    }
+  }
+  return {
+    label: `<${readiness.target_percent}% 偏低`,
+    className: "text-amber-700 bg-amber-500/10 dark:text-amber-300",
+  }
+}
+
+function isHistoricalOnlyUnresynced(target: ReplicationTargetMetric): boolean {
+  return (
+    (target.resync_status === "idle" || !target.resync_status)
+    && (target.historical_failure_state === "historical_only"
+      || ((target.failed_count ?? 0) > 0 && (target.recent_failed_count ?? 0) === 0))
+  )
+}
+
 function resyncStatusMeta(target: ReplicationTargetMetric) {
   switch (target.resync_status) {
     case "running":
       return { label: "补传中", className: "text-sky-700 dark:text-sky-300", Icon: LoaderCircle }
     case "completed":
-      return { label: "已完成", className: "text-emerald-700 dark:text-emerald-300", Icon: CheckCircle2 }
+      return {
+        label: (target.failed_count ?? 0) > 0 ? "已完成 · 已核验" : "已完成",
+        className: "text-emerald-700 dark:text-emerald-300",
+        Icon: CheckCircle2,
+      }
     case "partial":
       return { label: "部分失败", className: "text-amber-700 dark:text-amber-300", Icon: CircleAlert }
     case "failed":
@@ -503,6 +537,9 @@ function resyncStatusMeta(target: ReplicationTargetMetric) {
   }
   if (target.resync_status === "unknown") {
     return { label: "状态未知", className: "text-amber-700 dark:text-amber-300", Icon: CircleAlert }
+  }
+  if (isHistoricalOnlyUnresynced(target)) {
+    return { label: "未执行 · 历史待核验", className: "text-muted-foreground", Icon: Info }
   }
   return { label: "未执行", className: "text-muted-foreground", Icon: DatabaseZap }
 }
@@ -518,7 +555,12 @@ function resyncElapsed(target: ReplicationTargetMetric): string {
 }
 
 function resyncProgressText(target: ReplicationTargetMetric): string {
-  if (target.resync_status === "idle" || !target.resync_status) return "尚无任务记录"
+  if (target.resync_status === "idle" || !target.resync_status) {
+    if (isHistoricalOnlyUnresynced(target)) {
+      return `历史 ${target.failed_count.toLocaleString("zh-CN")} · 近 1h 正常`
+    }
+    return "尚无任务记录"
+  }
   if (target.resync_status === "unknown") return "无法读取 MinIO 状态"
   const processed = `${(target.resync_object_count ?? 0).toLocaleString("zh-CN")} 个 · ${formatBytes(target.resync_completed_bytes ?? 0)}`
   if (target.resync_status === "partial") {
@@ -545,6 +587,9 @@ function resyncGuidance(target: ReplicationTargetMetric): string {
   if (!target.online) return "目标站点当前不可达。先恢复目标 MinIO、网络和容量状态，刷新确认在线后再补传。"
   if (target.resync_status === "unknown") {
     return "后端暂时无法读取 MinIO 补传状态。为避免重复任务，当前不允许启动；请刷新，仍失败时检查源节点管理 API 和 mc 日志。"
+  }
+  if (isHistoricalOnlyUnresynced(target)) {
+    return "该链路近 1 小时无复制失败，当前仅有进程周期内的历史累计计数；若确需对存量做强一致校验，可按需启动补传（百万对象级大桶全扫会占用源端磁盘 IOPS，建议避开高峰单条启动）。"
   }
   return "MinIO 未返回该方向的补传记录。启动后页面会自动轮询；若仍没有记录，请根据操作反馈检查复制规则、目标在线状态和源节点 MinIO 日志。"
 }
@@ -820,6 +865,9 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
   if (!data) return <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">复制状态暂不可用</div>
 
   const summary = data.summary
+  const summaryReadiness = summary.readiness ?? null
+  const summaryReadinessMeta = readinessStatusMeta(summaryReadiness)
+  const bucketReadiness = bucket?.readiness ?? null
   const inspectedTarget = inspectedResync?.target ?? null
   const inspectedMeta = inspectedTarget ? resyncStatusMeta(inspectedTarget) : null
   const InspectedIcon = inspectedMeta?.Icon
@@ -832,20 +880,40 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
   )
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="grid shrink-0 grid-cols-2 border-b border-border/70 md:grid-cols-6">
-        <div className="border-b border-r border-border/60 px-4 py-3 md:border-b-0">
+      <div className="grid shrink-0 grid-cols-2 border-b border-border/70 md:grid-cols-4 xl:grid-cols-7">
+        <div className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0">
           <div className="text-[11px] text-muted-foreground">总体状态</div>
           <div className="mt-1"><ReplicationStatus status={summary.status} /></div>
         </div>
-        <div className="border-b border-border/60 px-4 py-3 md:border-b-0 md:border-r">
+        <div className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0">
           <div className="text-[11px] text-muted-foreground">在线链路</div>
           <div className="mt-1 text-sm font-semibold">{summary.online_link_count} / {summary.expected_link_count}</div>
         </div>
-        <div className="border-b border-r border-border/60 px-4 py-3 md:border-b-0">
+        <div
+          className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0"
+          title={summaryReadiness?.message || "基于五地共同文件索引水位估算，对比 90% 达标线"}
+        >
+          <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span>复制就位率 (预算)</span>
+            <Info className="h-3 w-3" aria-hidden />
+          </div>
+          <div className="mt-1 flex items-center gap-1.5">
+            <span className="text-sm font-semibold">{formatReadinessPercent(summaryReadiness?.readiness_percent)}</span>
+            <span className={cn("inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium", summaryReadinessMeta.className)}>
+              {summaryReadinessMeta.label}
+            </span>
+          </div>
+          <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
+            {summaryReadiness?.available
+              ? `${summaryReadiness.min_region_object_count.toLocaleString("zh-CN")} / ${summaryReadiness.baseline_object_count.toLocaleString("zh-CN")} · 水位 ${formatDateTime(summaryReadiness.watermark_at)}`
+              : (summaryReadiness?.message || "待同步索引快照")}
+          </div>
+        </div>
+        <div className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0">
           <div className="text-[11px] text-muted-foreground">等待复制</div>
           <div className="mt-1 text-sm font-semibold">{summary.queued_count} · {formatBytes(summary.queued_bytes)}</div>
         </div>
-        <div className="border-b border-border/60 px-4 py-3 md:border-b-0 md:border-r" title="MinIO 进程生命周期累计值，补传成功后不会清零">
+        <div className="border-b border-r border-border/60 px-4 py-3 md:border-b-0" title="MinIO 进程生命周期累计值，补传成功后不会清零">
           <div className="flex items-center gap-1 text-[11px] text-muted-foreground">历史累计失败 <Info className="h-3 w-3" aria-hidden /></div>
           <div className="mt-1 text-sm font-semibold">{summary.failed_count} · {formatBytes(summary.failed_bytes)}</div>
         </div>
@@ -916,7 +984,12 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
               >
                 <span className="min-w-0">
                   <span className="block truncate text-xs font-medium">{item.bucket}</span>
-                  <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{item.shown_name || "未关联显示名"}</span>
+                  <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                    {item.shown_name || "未关联显示名"}
+                    {item.readiness?.available && item.readiness.baseline_object_count > 0
+                      ? ` · 就位 ${formatReadinessPercent(item.readiness.readiness_percent)}`
+                      : ""}
+                  </span>
                 </span>
                 <ReplicationStatus status={item.status} />
               </button>
@@ -927,12 +1000,27 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
         <section className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
             <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <div className="truncate text-sm font-semibold">{bucket?.bucket ?? "未选择存储桶"}</div>
                 {bucket ? <ReplicationStatus status={bucket.status} /> : null}
+                {bucketReadiness?.available ? (
+                  <span
+                    title={bucketReadiness.message}
+                    className={cn(
+                      "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium",
+                      readinessStatusMeta(bucketReadiness).className,
+                    )}
+                  >
+                    就位率 {formatReadinessPercent(bucketReadiness.readiness_percent)}（{readinessStatusMeta(bucketReadiness).label}）
+                  </span>
+                ) : null}
               </div>
               <div className="text-[10px] text-muted-foreground">
-                链路 {bucketSummary.actual}/{bucketSummary.expected} · 等待 {bucketSummary.queued}（{formatBytes(bucketSummary.queuedBytes)}）· 近 1 小时失败 {bucketSummary.recentFailed} · <span title="MinIO MRF 指标可能在故障恢复后继续粘滞，仅用于诊断，不代表当前仍在漏复制">MRF 诊断 {bucketSummary.mrf}（可能粘滞）</span> · {formatDateTime(data.generated_at)}
+                链路 {bucketSummary.actual}/{bucketSummary.expected} · 等待 {bucketSummary.queued}（{formatBytes(bucketSummary.queuedBytes)}）· 近 1 小时失败 {bucketSummary.recentFailed} · <span title="MinIO MRF 指标可能在故障恢复后继续粘滞，仅用于诊断，不代表当前仍在漏复制">MRF 诊断 {bucketSummary.mrf}（可能粘滞）</span>
+                {bucketReadiness?.available
+                  ? ` · 共同水位就位 ${bucketReadiness.min_region_object_count.toLocaleString("zh-CN")}/${bucketReadiness.baseline_object_count.toLocaleString("zh-CN")}（${formatDateTime(bucketReadiness.watermark_at)}）`
+                  : ""}
+                {` · ${formatDateTime(data.generated_at)}`}
               </div>
             </div>
             <Button variant="outline" size="sm" disabled={!bucket || reconciling || (reconcileJob?.status === "queued" || reconcileJob?.status === "running")} onClick={() => void reconcile()}>
@@ -962,6 +1050,7 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                   <TableHead>目标状态</TableHead>
                   <TableHead className="text-right">实时延迟</TableHead>
                   <TableHead className="text-right">已复制</TableHead>
+                  <TableHead className="text-right" title="基于五地共同文件索引水位估算的存量就位率，对比 90% 达标线">就位率(预算)</TableHead>
                   <TableHead className="text-right" title="近 1 小时失败 / MinIO 进程生命周期历史累计失败">近期 / 历史失败</TableHead>
                   <TableHead className="text-right">当前吞吐</TableHead>
                   <TableHead>最后在线</TableHead>
@@ -982,6 +1071,35 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                       <TableCell><ReplicationStatus status={target.status} scope="link" /></TableCell>
                       <TableCell className="text-right font-mono">{target.online ? `${Math.round(target.latency_current_ms)} ms` : "—"}</TableCell>
                       <TableCell className="text-right">{target.replication_count} · {formatBytes(target.completed_bytes)}</TableCell>
+                      <TableCell
+                        className="text-right"
+                        title={
+                          target.readiness_percent != null
+                            ? `目标站共同水位对象 ${(target.readiness_object_count ?? 0).toLocaleString("zh-CN")} / 基准 ${(target.readiness_baseline_count ?? 0).toLocaleString("zh-CN")}（阈值 90%）`
+                            : "尚未具备共同文件索引水位快照"
+                        }
+                      >
+                        {target.readiness_percent != null ? (
+                          <>
+                            <div className={cn(
+                              "font-medium",
+                              target.readiness_compliant === false
+                                ? "text-amber-700 dark:text-amber-300"
+                                : "text-emerald-700 dark:text-emerald-300",
+                            )}>
+                              {formatReadinessPercent(target.readiness_percent)}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-muted-foreground">
+                              {target.readiness_compliant ? "≥90% 达标" : "<90% 偏低"}
+                              {target.readiness_baseline_count
+                                ? ` · ${(target.readiness_object_count ?? 0).toLocaleString("zh-CN")}/${target.readiness_baseline_count.toLocaleString("zh-CN")}`
+                                : ""}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-right">
                         <div className={cn((target.recent_failed_count ?? 0) > 0 && "font-medium text-rose-600")}>{target.recent_failed_count ?? 0} · {formatBytes(target.recent_failed_bytes ?? 0)}</div>
                         <div className="mt-0.5 text-[10px] text-muted-foreground" title="历史累计值不会因补传成功清零">历史 {target.failed_count} · {formatBytes(target.failed_bytes)}</div>
@@ -1605,18 +1723,37 @@ function ClusterWorkspace({ accessToken }: { accessToken?: string }) {
   if (!data) return <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">集群状态暂不可用</div>
 
   const summary = data.summary
+  const summaryReadiness = summary.readiness ?? null
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 border-b border-border/70 bg-muted/10 px-4 py-4">
         <div className="mb-3 flex items-center justify-between gap-3">
-          <div><h2 className="text-sm font-semibold">集群总览</h2><p className="mt-0.5 text-[11px] text-muted-foreground">五地节点、磁盘与容量的实时状态</p></div>
+          <div><h2 className="text-sm font-semibold">集群总览</h2><p className="mt-0.5 text-[11px] text-muted-foreground">五地节点、磁盘、容量与共同水位复制就位状态</p></div>
           <div className="flex items-center gap-3 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1.5"><Activity className="h-3.5 w-3.5" aria-hidden />自动跟踪 {data.auto_heal_enabled ? "已启用" : "已停用"}</span><span>权威区域 {data.auto_heal_authority_region}</span><Button variant="ghost" size="icon" className="h-7 w-7" title="刷新集群状态" aria-label="刷新集群状态" disabled={refreshing} onClick={() => void load(true)}><RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} aria-hidden /></Button></div>
         </div>
-        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7">
           <div className="rounded-md border border-border/70 bg-card px-3 py-2.5"><div className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden />集群在线</div><div className="mt-1 text-lg font-semibold">{summary.online_clusters} <span className="text-xs font-normal text-muted-foreground">/ {summary.cluster_count}</span></div><div className="text-[10px] text-muted-foreground">{summary.critical_clusters} 严重 · {summary.degraded_clusters} 降级 · {summary.offline_clusters} 离线</div></div>
           <div className="rounded-md border border-border/70 bg-card px-3 py-2.5"><div className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><HardDrive className="h-3.5 w-3.5 text-sky-600" aria-hidden />磁盘在线</div><div className="mt-1 text-lg font-semibold">{summary.online_disks}</div><div className="text-[10px] text-muted-foreground">{summary.critical_disks} 严重 · {summary.warning_disks} 预警 · {summary.offline_disks} 离线</div></div>
           <div className="rounded-md border border-border/70 bg-card px-3 py-2.5"><div className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><Gauge className="h-3.5 w-3.5 text-amber-600" aria-hidden />物理容量</div><div className="mt-1 text-lg font-semibold">{summary.raw_capacity_bytes ? (summary.raw_used_bytes / summary.raw_capacity_bytes * 100).toFixed(1) : "0.0"}%</div><Progress className="mt-1.5 h-1.5" value={summary.raw_capacity_bytes ? summary.raw_used_bytes / summary.raw_capacity_bytes * 100 : 0} /><div className="mt-1 text-[10px] text-muted-foreground">{formatBytes(summary.raw_used_bytes)} / {formatBytes(summary.raw_capacity_bytes)}</div></div>
           <div className="rounded-md border border-border/70 bg-card px-3 py-2.5"><div className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><Box className="h-3.5 w-3.5 text-violet-600" aria-hidden />对象总量</div><div className="mt-1 text-lg font-semibold">{summary.object_count.toLocaleString("zh-CN")}</div><div className="text-[10px] text-muted-foreground">逻辑 {formatBytes(summary.logical_usage_bytes)}</div></div>
+          <div
+            className="rounded-md border border-border/70 bg-card px-3 py-2.5"
+            title={summaryReadiness?.message || "基于五地共同文件索引水位估算，对比 90% 达标线"}
+          >
+            <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+              <span className="flex items-center gap-1.5"><DatabaseZap className="h-3.5 w-3.5 text-emerald-600" aria-hidden />复制就位率</span>
+              <span className={cn("rounded-full px-1.5 py-0.5 text-[9px] font-medium", readinessStatusMeta(summaryReadiness).className)}>
+                {readinessStatusMeta(summaryReadiness).label}
+              </span>
+            </div>
+            <div className="mt-1 text-lg font-semibold">{formatReadinessPercent(summaryReadiness?.readiness_percent)}</div>
+            <Progress className="mt-1.5 h-1.5" value={summaryReadiness?.readiness_percent ?? 0} />
+            <div className="mt-1 truncate text-[10px] text-muted-foreground">
+              {summaryReadiness?.available
+                ? `${summaryReadiness.min_region_object_count.toLocaleString("zh-CN")} / ${summaryReadiness.baseline_object_count.toLocaleString("zh-CN")} · 水位 ${formatDateTime(summaryReadiness.watermark_at)}`
+                : (summaryReadiness?.message || "待同步索引")}
+            </div>
+          </div>
           <div className="rounded-md border border-border/70 bg-card px-3 py-2.5"><div className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><Activity className="h-3.5 w-3.5 text-cyan-600" aria-hidden />节点响应</div><div className="mt-1 text-lg font-semibold">{data.clusters.filter((cluster) => cluster.reachable).length} <span className="text-xs font-normal text-muted-foreground">可达</span></div><div className="text-[10px] text-muted-foreground">自动探测与延迟监控</div></div>
           <div className="rounded-md border border-border/70 bg-card px-3 py-2.5"><div className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><Wrench className="h-3.5 w-3.5 text-orange-600" aria-hidden />自愈任务</div><div className="mt-1 text-lg font-semibold">{summary.healing_disks > 0 ? "进行中" : "已就绪"}</div><div className="text-[10px] text-muted-foreground">{summary.healing_disks} 个磁盘修复中</div></div>
         </div>
@@ -1663,6 +1800,28 @@ function ClusterWorkspace({ accessToken }: { accessToken?: string }) {
                   <div className="mt-3 grid shrink-0 grid-cols-1 gap-y-3">
                     <div className="flex items-center justify-between"><div className="flex items-center gap-1 text-[10px] text-muted-foreground"><HardDrive className="h-3 w-3" aria-hidden />磁盘</div><div className="text-xs font-medium">{cluster.online_disks} / {cluster.online_disks + cluster.offline_disks} 在线</div></div>
                     <div className="flex items-center justify-between"><div className="flex items-center gap-1 text-[10px] text-muted-foreground"><Box className="h-3 w-3" aria-hidden />对象</div><div className="text-xs font-medium">{cluster.object_count.toLocaleString("zh-CN")}</div></div>
+                    <div
+                      className="flex items-center justify-between"
+                      title={
+                        cluster.readiness_percent != null
+                          ? `共同水位 ${formatDateTime(cluster.readiness_watermark_at)}：${(cluster.readiness_object_count ?? 0).toLocaleString("zh-CN")} / ${(cluster.readiness_baseline_count ?? 0).toLocaleString("zh-CN")}（阈值 90%）`
+                          : "尚未具备共同文件索引水位快照"
+                      }
+                    >
+                      <div className="flex items-center gap-1 text-[10px] text-muted-foreground"><DatabaseZap className="h-3 w-3" aria-hidden />就位率(预算)</div>
+                      <div className={cn(
+                        "text-xs font-medium",
+                        cluster.readiness_percent == null
+                          ? "text-muted-foreground"
+                          : cluster.readiness_compliant === false
+                            ? "text-amber-600 dark:text-amber-300"
+                            : "text-emerald-600 dark:text-emerald-300",
+                      )}>
+                        {cluster.readiness_percent != null
+                          ? `${formatReadinessPercent(cluster.readiness_percent)} · ${cluster.readiness_compliant ? "≥90% 达标" : "<90% 偏低"}`
+                          : "—"}
+                      </div>
+                    </div>
                     <div className="flex items-center justify-between"><div className="flex items-center gap-1 text-[10px] text-muted-foreground"><Activity className="h-3 w-3" aria-hidden />探测耗时</div><div className="font-mono text-xs font-medium">{cluster.reachable ? `${Math.round(cluster.command_latency_ms)} ms` : "—"}</div></div>
                     <div className="flex items-center justify-between"><div className="flex items-center gap-1 text-[10px] text-muted-foreground"><Clock3 className="h-3 w-3" aria-hidden />运行时间</div><div className="text-xs font-medium">{cluster.reachable ? formatDuration(cluster.uptime_seconds) : "—"}</div></div>
                   </div>
