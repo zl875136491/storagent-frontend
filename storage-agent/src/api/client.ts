@@ -420,6 +420,48 @@ export type ReplicationResyncStatus =
 export type HistoricalFailureState =
   "none" | "historical_only" | "verified_by_resync" | "active_or_unresolved";
 
+export type ConvergencePairStatus =
+  "healthy" | "degraded" | "critical" | "timeout" | "unknown";
+
+export interface ReplicationConvergencePairMetric {
+  source: string;
+  target: string;
+  p50_ms: number | null;
+  p90_ms: number | null;
+  p99_ms: number | null;
+  max_ms: number | null;
+  sample_count: number;
+  success_count: number;
+  timeout_count: number;
+  error_count: number;
+  success_rate: number | null;
+  last_probe_at: string | null;
+  last_latency_ms: number | null;
+  last_status: string;
+  status: ConvergencePairStatus;
+  message: string;
+}
+
+export interface ReplicationConvergenceSummary {
+  enabled: boolean;
+  available: boolean;
+  method: string;
+  probe_bucket: string;
+  payload_bytes: number;
+  interval_seconds: number;
+  poll_timeout_seconds: number;
+  warning_ms: number;
+  critical_ms: number;
+  generated_at: string | null;
+  regions: string[];
+  windows: Record<string, ReplicationConvergencePairMetric[]>;
+  worst_pair_1h: string;
+  worst_p90_1h_ms: number | null;
+  worst_pair_24h: string;
+  worst_p90_24h_ms: number | null;
+  message: string;
+}
+
 export interface ReplicationReadinessRegion {
   region: string;
   object_count: number;
@@ -469,6 +511,12 @@ export interface ReplicationTargetMetric {
   readiness_compliant?: boolean | null;
   readiness_object_count?: number | null;
   readiness_baseline_count?: number | null;
+  convergence_p90_ms?: number | null;
+  convergence_p50_ms?: number | null;
+  convergence_sample_count?: number;
+  convergence_success_count?: number;
+  convergence_timeout_count?: number;
+  convergence_status?: ConvergencePairStatus;
   resync_status?: ReplicationResyncStatus;
   resync_reset_id?: string;
   resync_started_at?: string | null;
@@ -533,6 +581,7 @@ export interface ReplicationOperationsResponse {
     mrf_failed_last_5m: number;
     current_rate_bps: number;
     readiness?: ReplicationReadinessEstimate | null;
+    convergence?: ReplicationConvergenceSummary | null;
   };
   buckets: ReplicationBucketMetric[];
 }

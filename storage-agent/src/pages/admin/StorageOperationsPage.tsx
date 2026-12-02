@@ -44,8 +44,10 @@ import {
   type ClusterHealStatusResponse,
   type CapacityPlanningResponse,
   type CapacityRegionItem,
+  type ConvergencePairStatus,
   type UnmanagedBucketItem,
   type UnmanagedBucketOperationsResponse,
+  type ReplicationConvergencePairMetric,
   type ReplicationOperationsResponse,
   type ReplicationReadinessEstimate,
   type ReplicationSourceMetric,
@@ -168,8 +170,8 @@ function ReplicationStatus({
   const Icon = meta.icon
   const label = status === "healthy" && scope === "link" ? "链路正常" : meta.label
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium", meta.className)}>
-      <Icon className={cn("h-3.5 w-3.5", status === "syncing" && "animate-spin")} aria-hidden />
+    <span className={cn("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium", meta.className)}>
+      <Icon className={cn("h-3.5 w-3.5 shrink-0", status === "syncing" && "animate-spin")} aria-hidden />
       {label}
     </span>
   )
@@ -265,8 +267,8 @@ function ClusterStatus({ status }: { status: ClusterHealthItem["status"] }) {
         ? { label: "严重", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300", Icon: CircleX }
         : { label: "离线", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300", Icon: WifiOff }
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium", meta.className)}>
-      <meta.Icon className="h-3.5 w-3.5" aria-hidden />
+    <span className={cn("inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium", meta.className)}>
+      <meta.Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       {meta.label}
     </span>
   )
@@ -490,6 +492,40 @@ function formatReadinessPercent(value?: number | null): string {
   return `${value >= 100 ? value.toFixed(1) : value.toFixed(2)}%`
 }
 
+function formatConvergenceMs(ms?: number | null, status?: ConvergencePairStatus | null): string {
+  if (status === "timeout" && (ms === null || ms === undefined)) return "超时"
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—"
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 1 : 2)} s`
+  return `${(ms / 60_000).toFixed(1)} min`
+}
+
+function convergenceToneMeta(status?: ConvergencePairStatus | null) {
+  switch (status) {
+    case "healthy":
+      return {
+        cellClass: "border-emerald-500/25 bg-emerald-500/10 hover:bg-emerald-500/15",
+        textClass: "text-emerald-700 dark:text-emerald-300",
+      }
+    case "degraded":
+      return {
+        cellClass: "border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/15",
+        textClass: "text-amber-700 dark:text-amber-300",
+      }
+    case "critical":
+    case "timeout":
+      return {
+        cellClass: "border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/15",
+        textClass: "text-rose-700 dark:text-rose-300",
+      }
+    default:
+      return {
+        cellClass: "border-border/60 bg-muted/25 hover:bg-muted/40",
+        textClass: "text-muted-foreground",
+      }
+  }
+}
+
 function readinessStatusMeta(readiness?: ReplicationReadinessEstimate | null) {
   if (!readiness || !readiness.available || readiness.readiness_percent == null) {
     return { label: "待同步", className: "text-muted-foreground bg-muted" }
@@ -621,6 +657,8 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
   const [olderThan, setOlderThan] = useState("")
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null)
   const [trackedOperationIds, setTrackedOperationIds] = useState<string[]>([])
+  const [convergenceWindow, setConvergenceWindow] = useState<"1h" | "24h">("1h")
+  const [selectedPair, setSelectedPair] = useState<{ source: string; target: string } | null>(null)
   const loadInFlightRef = useRef<Promise<void> | null>(null)
 
   const load = useCallback((
@@ -698,6 +736,12 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
     () => bucket?.sources.flatMap((source) => source.targets.map((target) => ({ source, target }))) ?? [],
     [bucket],
   )
+  const filteredLinks = useMemo<LinkRow[]>(() => {
+    if (!selectedPair) return links
+    return links.filter(({ source, target }) => (
+      source.server === selectedPair.source && target.target === selectedPair.target
+    ))
+  }, [links, selectedPair])
   const inspectedResync = useMemo(() => {
     if (!resyncTarget) return null
     return links.find(({ source, target }) => (
@@ -868,6 +912,16 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
   const summaryReadiness = summary.readiness ?? null
   const summaryReadinessMeta = readinessStatusMeta(summaryReadiness)
   const bucketReadiness = bucket?.readiness ?? null
+  const convergence = summary.convergence ?? null
+  const matrixRegions = convergence?.regions && convergence.regions.length > 0
+    ? convergence.regions
+    : data.servers
+  const matrixRows = convergence?.windows?.[convergenceWindow] ?? []
+  const matrixMap = new Map<string, ReplicationConvergencePairMetric>()
+  for (const item of matrixRows) {
+    matrixMap.set(`${item.source}->${item.target}`, item)
+  }
+  const readinessRegions = summaryReadiness?.regions ?? []
   const inspectedTarget = inspectedResync?.target ?? null
   const inspectedMeta = inspectedTarget ? resyncStatusMeta(inspectedTarget) : null
   const InspectedIcon = inspectedMeta?.Icon
@@ -880,50 +934,226 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
   )
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="grid shrink-0 grid-cols-2 border-b border-border/70 md:grid-cols-4 xl:grid-cols-7">
-        <div className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0">
-          <div className="text-[11px] text-muted-foreground">总体状态</div>
-          <div className="mt-1"><ReplicationStatus status={summary.status} /></div>
-        </div>
-        <div className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0">
-          <div className="text-[11px] text-muted-foreground">在线链路</div>
-          <div className="mt-1 text-sm font-semibold">{summary.online_link_count} / {summary.expected_link_count}</div>
-        </div>
-        <div
-          className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0"
-          title={summaryReadiness?.message || "基于五地共同文件索引水位估算，对比 90% 达标线"}
-        >
-          <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
-            <span>复制就位率 (预算)</span>
-            <Info className="h-3 w-3" aria-hidden />
+      <div className="grid shrink-0 grid-cols-1 border-b border-border/70 md:grid-cols-2 xl:grid-cols-[158px_142px_228px_minmax(0,1fr)]">
+        {/* 第 1 栏：总体状态 | 当前吞吐 | 等待复制（上中下同一栏） */}
+        <div className="flex flex-col divide-y divide-border/60 border-b border-border/60 xl:border-b-0 md:border-r">
+          <div className="px-3 py-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+              <span>总体状态</span>
+              <span className="font-mono tabular-nums">在线 {summary.online_link_count}/{summary.expected_link_count}</span>
+            </div>
+            <div className="mt-1"><ReplicationStatus status={summary.status} /></div>
           </div>
-          <div className="mt-1 flex items-center gap-1.5">
-            <span className="text-sm font-semibold">{formatReadinessPercent(summaryReadiness?.readiness_percent)}</span>
-            <span className={cn("inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium", summaryReadinessMeta.className)}>
-              {summaryReadinessMeta.label}
+          <div className="px-3 py-1.5">
+            <div className="text-[10px] text-muted-foreground">当前吞吐</div>
+            <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums">{formatRate(summary.current_rate_bps)}</div>
+          </div>
+          <div className="px-3 py-1.5">
+            <div className="text-[10px] text-muted-foreground">等待复制</div>
+            <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums">{summary.queued_count} · {formatBytes(summary.queued_bytes)}</div>
+          </div>
+        </div>
+
+        {/* 第 2 栏：历史累计失败 | 近 1 小时失败（上下同一栏） */}
+        <div className="flex flex-col divide-y divide-border/60 border-b border-border/60 xl:border-b-0 xl:border-r">
+          <div className="flex flex-1 flex-col justify-center px-3 py-2" title="MinIO 进程生命周期累计值，补传成功后不会清零">
+            <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+              <span>历史累计失败</span>
+              <Info className="h-3 w-3 shrink-0" aria-hidden />
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums">{summary.failed_count}</div>
+            <div className="font-mono text-[10px] text-muted-foreground tabular-nums">{formatBytes(summary.failed_bytes)} · 进程累计</div>
+          </div>
+          <div className="flex flex-1 flex-col justify-center px-3 py-2">
+            <div className="text-[10px] text-muted-foreground">近 1 小时失败</div>
+            <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums">{summary.recent_failed_count ?? 0}</div>
+            <div className="font-mono text-[10px] text-muted-foreground tabular-nums">{formatBytes(summary.recent_failed_bytes ?? 0)} · 实时窗口</div>
+          </div>
+        </div>
+
+        {/* 第 3 栏：复制就位率(预算) 内容较多，独占一栏 */}
+        <div
+          className="flex flex-col justify-between border-b border-border/60 px-3 py-2 xl:border-b-0 md:border-r"
+          title={summaryReadiness?.message || "基于共同文件索引水位估算，对比 90% 达标线"}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                <span>复制就位率 (预算)</span>
+                <Info className="h-3 w-3 shrink-0" aria-hidden />
+              </span>
+              <span className={cn("inline-flex shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium", summaryReadinessMeta.className)}>
+                {summaryReadinessMeta.label}
+              </span>
+            </div>
+            <div className="mt-1 flex items-baseline justify-between gap-2">
+              <span className="font-mono text-base font-semibold tabular-nums">{formatReadinessPercent(summaryReadiness?.readiness_percent)}</span>
+              {summaryReadiness?.available ? (
+                <span className="truncate font-mono text-[10px] text-muted-foreground tabular-nums">
+                  {summaryReadiness.min_region_object_count.toLocaleString("zh-CN")} / {summaryReadiness.baseline_object_count.toLocaleString("zh-CN")}
+                </span>
+              ) : null}
+            </div>
+            <div className="relative mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-all",
+                  summaryReadiness?.compliant === false ? "bg-amber-500" : "bg-emerald-500",
+                )}
+                style={{ width: `${Math.min(Math.max(summaryReadiness?.readiness_percent ?? 0, 0), 100)}%` }}
+              />
+              <div className="absolute inset-y-0 w-0.5 bg-foreground/60" style={{ left: "90%" }} title="90% 达标线" />
+            </div>
+            <div className="mt-1 truncate text-[10px] text-muted-foreground">
+              {summaryReadiness?.available
+                ? `共同水位：${formatDateTime(summaryReadiness.watermark_at)}`
+                : (summaryReadiness?.message || "待同步索引快照")}
+            </div>
+          </div>
+
+          {readinessRegions.length > 0 ? (
+            <div className={cn(
+              "mt-1.5 grid gap-1 border-t border-border/50 pt-1.5 text-[10px]",
+              readinessRegions.length >= 4 ? "grid-cols-2 sm:grid-cols-3 xl:grid-cols-2" : "grid-cols-2",
+            )}>
+              {readinessRegions.map((reg) => (
+                <div key={reg.region} className="flex items-center justify-between gap-1 rounded bg-muted/35 px-1.5 py-0.5">
+                  <span className="truncate text-muted-foreground">{reg.region}</span>
+                  <span className={cn("shrink-0 font-mono font-medium tabular-nums", reg.compliant ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300")}>
+                    {formatReadinessPercent(reg.readiness_percent)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {/* 第 4 栏：收敛时间矩阵 (动态适配 2x2 / 5x5) */}
+        <div className="flex min-w-0 flex-col justify-between px-3 py-2">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-foreground">90% 收敛时间矩阵 (P90)</span>
+              <span className="rounded border border-border/70 px-1 py-0.5 text-[9px] text-muted-foreground">
+                {convergence ? `${convergence.payload_bytes} B 随机探针` : "探针采集"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedPair ? (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPair(null)}
+                  className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary whitespace-nowrap"
+                >
+                  <span>筛选 {selectedPair.source} → {selectedPair.target}</span>
+                  <X className="h-3 w-3" aria-hidden />
+                </button>
+              ) : null}
+              <div className="inline-flex rounded border border-border/70 p-0.5 text-[10px]" role="group" aria-label="P90 统计时间窗口">
+                <button
+                  type="button"
+                  onClick={() => setConvergenceWindow("1h")}
+                  className={cn("rounded px-1.5 py-0.5 transition-colors", convergenceWindow === "1h" ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}
+                >
+                  近 1 小时
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConvergenceWindow("24h")}
+                  className={cn("rounded px-1.5 py-0.5 transition-colors", convergenceWindow === "24h" ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}
+                >
+                  近 24 小时
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {matrixRegions.length >= 2 ? (
+            <div className="docs-scroll overflow-x-auto">
+              <table className="w-full min-w-[320px] border-separate border-spacing-[2px] text-[10px]">
+                <thead>
+                  <tr className="text-muted-foreground">
+                    <th className="w-20 px-1 py-0.5 text-left font-medium">源 \ 目标</th>
+                    {matrixRegions.map((targetRegion) => (
+                      <th key={targetRegion} className="px-1 py-0.5 text-center font-mono font-medium">
+                        {targetRegion}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrixRegions.map((sourceRegion) => (
+                    <tr key={sourceRegion}>
+                      <th className="px-1 py-0.5 text-left font-mono font-medium text-foreground">{sourceRegion}</th>
+                      {matrixRegions.map((targetRegion) => {
+                        if (sourceRegion === targetRegion) {
+                          return (
+                            <td
+                              key={targetRegion}
+                              className="rounded border border-border/40 bg-muted/20 px-1 py-0.5 text-center font-mono text-[10px] text-muted-foreground"
+                            >
+                              —
+                            </td>
+                          )
+                        }
+                        const metric = matrixMap.get(`${sourceRegion}->${targetRegion}`)
+                        const tone = convergenceToneMeta(metric?.status)
+                        const isSelected = selectedPair?.source === sourceRegion && selectedPair?.target === targetRegion
+                        const p90Text = formatConvergenceMs(metric?.p90_ms, metric?.status)
+                        const subText = metric && metric.sample_count > 0
+                          ? `P50 ${formatConvergenceMs(metric.p50_ms)} · ${metric.success_count}/${metric.sample_count}`
+                          : "待采样"
+                        const cellTitle = metric && metric.sample_count > 0
+                          ? `${sourceRegion} → ${targetRegion} · P50 ${formatConvergenceMs(metric.p50_ms)} / P90 ${p90Text} / Max ${formatConvergenceMs(metric.max_ms)} · 成功 ${metric.success_count}/${metric.sample_count} · 最近 ${formatDateTime(metric.last_probe_at)}`
+                          : `${sourceRegion} → ${targetRegion}：尚无探针采样`
+                        return (
+                          <td key={targetRegion} className="p-0">
+                            <button
+                              type="button"
+                              title={cellTitle}
+                              onClick={() => setSelectedPair((current) => (
+                                current && current.source === sourceRegion && current.target === targetRegion
+                                  ? null
+                                  : { source: sourceRegion, target: targetRegion }
+                              ))}
+                              className={cn(
+                                "w-full rounded border px-1 py-0.5 text-center transition-colors",
+                                tone.cellClass,
+                                isSelected && "ring-1 ring-primary",
+                              )}
+                            >
+                              <div className={cn("font-mono text-[11px] font-semibold leading-tight tabular-nums", tone.textClass)}>
+                                {p90Text}
+                              </div>
+                              <div className="truncate font-mono text-[9px] leading-tight text-muted-foreground tabular-nums">
+                                {subText}
+                              </div>
+                            </button>
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
+              至少需要 2 个节点才会生成收敛矩阵
+            </div>
+          )}
+
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[9px] text-muted-foreground">
+            <span>悬停看 P50/Max；点击格可联动筛选下方链路</span>
+            <span className="font-mono tabular-nums">
+              {convergenceWindow === "1h"
+                ? (convergence?.worst_pair_1h
+                  ? `最慢 P90: ${convergence.worst_pair_1h} (${formatConvergenceMs(convergence.worst_p90_1h_ms, "critical")})`
+                  : (convergence?.message || "等待首轮探针"))
+                : (convergence?.worst_pair_24h
+                  ? `24h 最慢 P90: ${convergence.worst_pair_24h} (${formatConvergenceMs(convergence.worst_p90_24h_ms, "critical")})`
+                  : (convergence?.message || "等待首轮探针"))}
             </span>
           </div>
-          <div className="mt-0.5 truncate text-[10px] text-muted-foreground">
-            {summaryReadiness?.available
-              ? `${summaryReadiness.min_region_object_count.toLocaleString("zh-CN")} / ${summaryReadiness.baseline_object_count.toLocaleString("zh-CN")} · 水位 ${formatDateTime(summaryReadiness.watermark_at)}`
-              : (summaryReadiness?.message || "待同步索引快照")}
-          </div>
-        </div>
-        <div className="border-b border-r border-border/60 px-4 py-3 xl:border-b-0">
-          <div className="text-[11px] text-muted-foreground">等待复制</div>
-          <div className="mt-1 text-sm font-semibold">{summary.queued_count} · {formatBytes(summary.queued_bytes)}</div>
-        </div>
-        <div className="border-b border-r border-border/60 px-4 py-3 md:border-b-0" title="MinIO 进程生命周期累计值，补传成功后不会清零">
-          <div className="flex items-center gap-1 text-[11px] text-muted-foreground">历史累计失败 <Info className="h-3 w-3" aria-hidden /></div>
-          <div className="mt-1 text-sm font-semibold">{summary.failed_count} · {formatBytes(summary.failed_bytes)}</div>
-        </div>
-        <div className="border-r border-border/60 px-4 py-3">
-          <div className="text-[11px] text-muted-foreground">近 1 小时失败</div>
-          <div className="mt-1 text-sm font-semibold">{summary.recent_failed_count ?? 0} · {formatBytes(summary.recent_failed_bytes ?? 0)}</div>
-        </div>
-        <div className="px-4 py-3">
-          <div className="text-[11px] text-muted-foreground">当前吞吐</div>
-          <div className="mt-1 text-sm font-semibold">{formatRate(summary.current_rate_bps)}</div>
         </div>
       </div>
       <StatusReasonSummary
@@ -982,7 +1212,7 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                 )}
                 onClick={() => setSelectedBucket(item.bucket)}
               >
-                <span className="min-w-0">
+                <span className="min-w-0 flex-1 overflow-hidden">
                   <span className="block truncate text-xs font-medium">{item.bucket}</span>
                   <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
                     {item.shown_name || "未关联显示名"}
@@ -1048,7 +1278,8 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                 <TableRow>
                   <TableHead>复制链路</TableHead>
                   <TableHead>目标状态</TableHead>
-                  <TableHead className="text-right">实时延迟</TableHead>
+                  <TableHead className="text-right" title="MinIO 目标节点连通性健康探测往返延迟">节点 RTT</TableHead>
+                  <TableHead className="text-right" title="对应源→目标方向 1 KiB 探针近窗口 P90 端到端收敛时间">区域 P90 收敛</TableHead>
                   <TableHead className="text-right">已复制</TableHead>
                   <TableHead className="text-right" title="基于五地共同文件索引水位估算的存量就位率，对比 90% 达标线">就位率(预算)</TableHead>
                   <TableHead className="text-right" title="近 1 小时失败 / MinIO 进程生命周期历史累计失败">近期 / 历史失败</TableHead>
@@ -1058,10 +1289,12 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {links.map(({ source, target }) => {
+                {filteredLinks.map(({ source, target }) => {
                   const resyncMeta = resyncStatusMeta(target)
                   const ResyncIcon = resyncMeta.Icon
                   const operationTitle = resyncOperationTitle(target)
+                  const convTone = convergenceToneMeta(target.convergence_status)
+                  const convCount = target.convergence_sample_count ?? 0
                   return (
                     <TableRow key={`${source.server}:${target.target}`}>
                       <TableCell>
@@ -1070,6 +1303,23 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                       </TableCell>
                       <TableCell><ReplicationStatus status={target.status} scope="link" /></TableCell>
                       <TableCell className="text-right font-mono">{target.online ? `${Math.round(target.latency_current_ms)} ms` : "—"}</TableCell>
+                      <TableCell
+                        className="text-right"
+                        title={
+                          convCount > 0
+                            ? `区域方向 P50 ${formatConvergenceMs(target.convergence_p50_ms)} / P90 ${formatConvergenceMs(target.convergence_p90_ms, target.convergence_status)} · 成功 ${target.convergence_success_count ?? 0}/${convCount}`
+                            : "尚未采集到该方向的收敛探针样本"
+                        }
+                      >
+                        <div className={cn("font-mono font-medium tabular-nums", convTone.textClass)}>
+                          {formatConvergenceMs(target.convergence_p90_ms, target.convergence_status)}
+                        </div>
+                        {convCount > 0 ? (
+                          <div className="mt-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                            P50 {formatConvergenceMs(target.convergence_p50_ms)} · {target.convergence_success_count ?? 0}/{convCount}
+                          </div>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="text-right">{target.replication_count} · {formatBytes(target.completed_bytes)}</TableCell>
                       <TableCell
                         className="text-right"
@@ -1130,8 +1380,10 @@ function ReplicationWorkspace({ accessToken }: { accessToken?: string }) {
                 })}
               </TableBody>
             </Table>
-            {links.length === 0 ? (
-              <div className="flex min-h-48 items-center justify-center text-xs text-muted-foreground">暂无复制链路</div>
+            {filteredLinks.length === 0 ? (
+              <div className="flex min-h-48 items-center justify-center text-xs text-muted-foreground">
+                {selectedPair ? `当前桶暂无 ${selectedPair.source} → ${selectedPair.target} 方向链路` : "暂无复制链路"}
+              </div>
             ) : null}
           </div>
         </section>
