@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react"
 import { Link } from "react-router-dom"
-import { BookOpen, ChevronRight, Layers, Plug, Rocket } from "lucide-react"
+import { BookOpen, ChevronRight, HardDrive, Layers, Plug, Rocket, ShieldCheck } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useDocumentTitle } from "@/lib/useDocumentTitle"
 import { DocsNavProvider, useGoDoc } from "@/components/docs/nav-context"
@@ -10,14 +10,24 @@ import GettingStartedPage from "@/pages/docs/GettingStartedPage"
 import UsageOverviewPage from "@/pages/docs/UsageOverviewPage"
 import ApiGuidePage from "@/pages/docs/ApiGuidePage"
 import FileComponentsGuidePage from "@/pages/docs/FileComponentsGuidePage"
+import VirtualAccountGuidePage from "@/pages/docs/VirtualAccountGuidePage"
+import TenantGuidePage from "@/pages/docs/TenantGuidePage"
 
-type DocId = "getting-started" | "usage-overview" | "api-guide" | "components"
+type DocId =
+  | "getting-started"
+  | "usage-overview"
+  | "api-guide"
+  | "components"
+  | "virtual-account-guide"
+  | "tenant-guide"
 
 const NAV: { id: DocId; title: string; icon: typeof Rocket; hint: string }[] = [
   { id: "usage-overview", title: "使用概览", icon: BookOpen, hint: "控制台导航与准备" },
   { id: "getting-started", title: "快速开始", icon: Rocket, hint: "v1 调用时序" },
   { id: "api-guide", title: "功能接口引导", icon: Plug, hint: "HTTP API 参考" },
   { id: "components", title: "功能组件演示", icon: Layers, hint: "在线上传 / 下载" },
+  { id: "virtual-account-guide", title: "虚拟账号功能引导", icon: ShieldCheck, hint: "OAuth2 与租户治理" },
+  { id: "tenant-guide", title: "租户功能引导", icon: HardDrive, hint: "X-API-Key 文件面" },
 ]
 
 
@@ -26,6 +36,8 @@ const docIdsBySlug: Record<string, DocId> = {
   "quick-start": "getting-started",
   "api-guide": "api-guide",
   components: "components",
+  "virtual-account-guide": "virtual-account-guide",
+  "tenant-guide": "tenant-guide",
 }
 
 function DocsShell({ section }: { section: string }) {
@@ -106,6 +118,8 @@ function DocsShell({ section }: { section: string }) {
             {active === "usage-overview" && <UsageOverviewPage />}
             {active === "api-guide" && <ApiGuidePage />}
             {active === "components" && <FileComponentsGuidePage />}
+            {active === "virtual-account-guide" && <VirtualAccountGuidePage />}
+            {active === "tenant-guide" && <TenantGuidePage />}
           </main>
         </div>
       </section>

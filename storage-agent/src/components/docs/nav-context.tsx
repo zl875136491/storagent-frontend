@@ -14,6 +14,8 @@ const docSlugs: Record<string, string> = {
   "getting-started": "quick-start",
   "api-guide": "api-guide",
   components: "components",
+  "virtual-account-guide": "virtual-account-guide",
+  "tenant-guide": "tenant-guide",
 }
 
 export function DocsNavProvider({ children }: { children: ReactNode }) {

@@ -57,6 +57,8 @@ const legacyDocsSlugs: Record<string, string> = {
   "api-guide": "api-guide",
   components: "components",
   "file-components": "components",
+  "virtual-account-guide": "virtual-account-guide",
+  "tenant-guide": "tenant-guide",
 };
 
 // Keep links generated before the path-based document navigation available.
@@ -154,6 +156,14 @@ export function App() {
                   <Route
                     path="components"
                     element={lazyElement(<DocsPage section="components" />)}
+                  />
+                  <Route
+                    path="virtual-account-guide"
+                    element={lazyElement(<DocsPage section="virtual-account-guide" />)}
+                  />
+                  <Route
+                    path="tenant-guide"
+                    element={lazyElement(<DocsPage section="tenant-guide" />)}
                   />
                 </Route>
                 <Route path="admin/users" element={lazyElement(<UserRolePage />)} />
