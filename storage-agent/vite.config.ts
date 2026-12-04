@@ -3,9 +3,65 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
-import { defineConfig } from "vite"
+import { defineConfig, type Connect, type Plugin } from "vite"
+import { generateTenantGuideMarkdown } from "./src/pages/docs/tenant-guide-content.ts"
+import { generateVirtualAccountGuideMarkdown } from "./src/pages/docs/virtual-account-guide-content.ts"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+const PUBLIC_DOCS_MARKDOWN = [
+  {
+    routePath: "/docs/virtual-account-guide/get-markdown-latest",
+    fileName: "_public-docs/virtual-account-guide.md",
+    downloadName: "storagent-virtual-account-guide-v1.md",
+    render: generateVirtualAccountGuideMarkdown,
+  },
+  {
+    routePath: "/docs/tenant-guide/get-markdown-latest",
+    fileName: "_public-docs/tenant-guide.md",
+    downloadName: "storagent-tenant-guide-v1.md",
+    render: generateTenantGuideMarkdown,
+  },
+] as const
+
+function registerPublicDocsMiddleware(middlewares: Connect.Server): void {
+  middlewares.use((req, res, next) => {
+    const pathname = (req.url ?? "").split("?")[0]
+    const match = PUBLIC_DOCS_MARKDOWN.find(
+      (entry) => pathname === entry.routePath || pathname === `${entry.routePath}.md`,
+    )
+    if (!match) {
+      next()
+      return
+    }
+    res.statusCode = 200
+    res.setHeader("Content-Type", "text/markdown; charset=utf-8")
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0")
+    res.setHeader("Content-Disposition", `attachment; filename="${match.downloadName}"`)
+    res.end(match.render(), "utf-8")
+  })
+}
+
+function emitPublicDocsMarkdownPlugin(): Plugin {
+  return {
+    name: "emit-public-docs-markdown",
+    configureServer(server) {
+      registerPublicDocsMiddleware(server.middlewares)
+    },
+    configurePreviewServer(server) {
+      registerPublicDocsMiddleware(server.middlewares)
+    },
+    generateBundle() {
+      for (const entry of PUBLIC_DOCS_MARKDOWN) {
+        this.emitFile({
+          type: "asset",
+          fileName: entry.fileName,
+          source: entry.render(),
+        })
+      }
+    },
+  }
+}
 
 function parseServerListFromApiConfig(raw: string): string[] {
   const block = raw.match(/server_list\s*=\s*\[([\s\S]*?)\]/)
@@ -76,7 +132,7 @@ function loadServerList(): string[] {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), emitPublicDocsMarkdownPlugin()],
   define: {
     __SERVER_LIST__: JSON.stringify(loadServerList()),
   },

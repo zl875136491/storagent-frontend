@@ -10,7 +10,6 @@ import {
   VsGuideHeader,
 } from "@/components/docs/virtual-guide-view"
 import {
-  generateTenantGuideMarkdown,
   TENANT_CHECKLIST,
   TENANT_ERROR_ROWS,
   TENANT_GUIDE_ENDPOINTS,
@@ -20,7 +19,6 @@ import {
 
 export default function TenantGuidePage() {
   const goDoc = useGoDoc()
-  const markdown = useMemo(() => generateTenantGuideMarkdown(), [])
 
   const toc = useMemo(
     () => [
@@ -61,7 +59,7 @@ export default function TenantGuidePage() {
             。
           </>
         }
-        markdown={markdown}
+        publicDownloadPath="/docs/tenant-guide/get-markdown-latest"
         downloadFilename="storagent-tenant-guide-v1.md"
       />
 

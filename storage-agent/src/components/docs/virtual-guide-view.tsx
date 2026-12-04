@@ -1,5 +1,6 @@
-import type { ReactNode } from "react"
-import { Download } from "lucide-react"
+import { useState, type ReactNode } from "react"
+import { Check, Copy, Download } from "lucide-react"
+import { copyTextToClipboard } from "@/lib/copy-to-clipboard"
 import { ApiEndpoint, ApiParamTable } from "@/components/docs/api"
 import { DocCodeBlock, DocCodeTabs } from "@/components/docs/code"
 import { DocHeading, DocLead, DocNote, DocTitle } from "@/components/docs/primitives"
@@ -19,18 +20,26 @@ export function VsGuideHeader({
   title,
   badge = "v1",
   lead,
-  markdown,
+  publicDownloadPath,
   downloadFilename,
   downloadLabel = "下载 Markdown 接入文档",
 }: {
   title: string
   badge?: string
   lead: ReactNode
-  markdown: string
+  publicDownloadPath: string
   downloadFilename: string
   downloadLabel?: string
 }) {
-  const markdownHref = `data:text/markdown;charset=utf-8,${encodeURIComponent(markdown)}`
+  const [copied, setCopied] = useState(false)
+
+  const handleCopyLink = async () => {
+    const absoluteUrl = `${window.location.origin}${publicDownloadPath}`
+    const ok = await copyTextToClipboard(absoluteUrl)
+    if (!ok) return
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1600)
+  }
 
   return (
     <div className="flex flex-col gap-5 border-b border-border/70 pb-6 sm:flex-row sm:items-start sm:justify-between">
@@ -43,15 +52,27 @@ export function VsGuideHeader({
         </div>
         <DocLead>{lead}</DocLead>
       </div>
-      <a
-        href={markdownHref}
-        download={downloadFilename}
-        className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label={downloadLabel}
-      >
-        {downloadLabel}
-        <Download className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
-      </a>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void handleCopyLink()}
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label="复制免登录下载链接"
+          title={`复制免登录下载直链：${publicDownloadPath}`}
+        >
+          {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden /> : <Copy className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />}
+          {copied ? "已复制直链" : "复制直链"}
+        </button>
+        <a
+          href={publicDownloadPath}
+          download={downloadFilename}
+          className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={downloadLabel}
+        >
+          {downloadLabel}
+          <Download className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+        </a>
+      </div>
     </div>
   )
 }

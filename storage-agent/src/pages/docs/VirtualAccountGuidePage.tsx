@@ -19,7 +19,6 @@ import {
   VsGuideHeader,
 } from "@/components/docs/virtual-guide-view"
 import {
-  generateVirtualAccountGuideMarkdown,
   VIRTUAL_ACCOUNT_CHECKLIST,
   VIRTUAL_ACCOUNT_ERROR_ROWS,
   VIRTUAL_ACCOUNT_GUIDE_ENDPOINTS,
@@ -31,7 +30,6 @@ const CONSOLE_NAV = ["区域管理", "应用管理", "虚拟账号申请", "租�
 
 export default function VirtualAccountGuidePage() {
   const goDoc = useGoDoc()
-  const markdown = useMemo(() => generateVirtualAccountGuideMarkdown(), [])
 
   const toc = useMemo(
     () => [
@@ -71,7 +69,7 @@ export default function VirtualAccountGuidePage() {
             。
           </>
         }
-        markdown={markdown}
+        publicDownloadPath="/docs/virtual-account-guide/get-markdown-latest"
         downloadFilename="storagent-virtual-account-guide-v1.md"
       />
 
