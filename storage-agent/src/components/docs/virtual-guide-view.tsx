@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react"
-import { Check, Copy, Download } from "lucide-react"
+import { Check, ChevronDown, Copy, Download } from "lucide-react"
 import { copyTextToClipboard } from "@/lib/copy-to-clipboard"
+import { cn } from "@/lib/utils"
 import { ApiEndpoint, ApiParamTable } from "@/components/docs/api"
 import { DocCodeBlock, DocCodeTabs } from "@/components/docs/code"
 import { DocHeading, DocLead, DocNote, DocTitle } from "@/components/docs/primitives"
@@ -69,42 +70,78 @@ export function VsGuideHeader({
         </div>
         <DocLead>{lead}</DocLead>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
+      <div className="inline-flex h-9 shrink-0 self-start items-stretch divide-x divide-border overflow-hidden rounded-md border border-border bg-background">
         {accountSelector ? (
-          <select
-            aria-label={accountSelector.ariaLabel ?? "选择文档版本"}
-            data-testid="vs-guide-account-select"
-            value={accountSelector.value}
-            onChange={(event) => accountSelector.onChange(event.target.value)}
-            className="h-9 max-w-[14rem] rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {accountSelector.options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+          <div className="relative flex items-center">
+            <select
+              aria-label={accountSelector.ariaLabel ?? "选择文档版本"}
+              data-testid="vs-guide-account-select"
+              value={accountSelector.value}
+              onChange={(event) => accountSelector.onChange(event.target.value)}
+              className="h-full max-w-[11rem] cursor-pointer appearance-none bg-transparent pl-3 pr-7 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+            >
+              {accountSelector.options.map((option) => (
+                <option
+                  key={option.value}
+                  value={option.value}
+                  className="bg-background text-foreground"
+                >
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground"
+              aria-hidden
+            />
+          </div>
         ) : null}
         <button
           type="button"
           data-testid="vs-guide-copy-link"
           onClick={() => void handleCopyLink()}
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label="复制免登录下载链接"
+          className="group/copy inline-flex h-full cursor-pointer items-center justify-center px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+          aria-label="复制直链"
           title={`复制免登录下载直链：${publicDownloadPath}`}
         >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden /> : <Copy className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />}
-          {copied ? "已复制直链" : "复制直链"}
+          {copied ? (
+            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
+          ) : (
+            <Copy
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover/copy:text-foreground"
+              aria-hidden
+            />
+          )}
+          <span
+            data-testid="vs-guide-copy-text"
+            className={cn(
+              "overflow-hidden whitespace-nowrap transition-[max-width,opacity,margin] duration-200 ease-out",
+              copied
+                ? "ml-1.5 max-w-14 opacity-100"
+                : "ml-0 max-w-0 opacity-0 group-hover/copy:ml-1.5 group-hover/copy:max-w-12 group-hover/copy:opacity-100 group-focus-visible/copy:ml-1.5 group-focus-visible/copy:max-w-12 group-focus-visible/copy:opacity-100",
+            )}
+          >
+            {copied ? "已复制" : "直链"}
+          </span>
         </button>
         <a
           href={publicDownloadPath}
           download={downloadFilename}
           data-testid="vs-guide-download-link"
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="group/dl inline-flex h-full items-center justify-center px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
           aria-label={downloadLabel}
+          title={downloadLabel}
         >
-          {downloadLabel}
-          <Download className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+          <Download
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover/dl:text-foreground"
+            aria-hidden
+          />
+          <span
+            data-testid="vs-guide-download-text"
+            className="ml-0 max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity,margin] duration-200 ease-out group-hover/dl:ml-1.5 group-hover/dl:max-w-12 group-hover/dl:opacity-100 group-focus-visible/dl:ml-1.5 group-focus-visible/dl:max-w-12 group-focus-visible/dl:opacity-100"
+          >
+            下载
+          </span>
         </a>
       </div>
     </div>
