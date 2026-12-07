@@ -1,5 +1,7 @@
-import { useMemo } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { HardDrive, KeyRound, ShieldAlert } from "lucide-react"
+import { fetchConsoleSession, type ConsoleAccount } from "@/api/virtualStorage"
+import { useAuth, useReloadOnBackendChange } from "@/auth/AuthContext"
 import { DocCodeBlock } from "@/components/docs/code"
 import { useGoDoc } from "@/components/docs/nav-context"
 import { DocHeading, DocNote, DocSteps, useRegisterToc } from "@/components/docs/primitives"
@@ -10,15 +12,83 @@ import {
   VsGuideHeader,
 } from "@/components/docs/virtual-guide-view"
 import {
+  buildTenantGuideDownloadFilename,
+  buildTenantGuideDownloadPath,
+  BUILTIN_TENANT_GUIDE_ACCOUNTS,
+  DEFAULT_TENANT_GUIDE_ACCOUNT,
+  normalizeTenantGuideAccountSlug,
   TENANT_CHECKLIST,
   TENANT_ERROR_ROWS,
   TENANT_GUIDE_ENDPOINTS,
   TENANT_GUIDE_MODULES,
   TENANT_PYTHON_DEMO,
 } from "@/pages/docs/tenant-guide-content"
+import type { VsGuideAccountOption } from "@/pages/docs/virtual-guide-shared"
+
+function formatAccountOptionLabel(displayName: string, slug: string): string {
+  const cleanName = displayName.trim()
+  if (!cleanName || cleanName.toLowerCase() === slug.toLowerCase()) {
+    return cleanName || slug
+  }
+  return `${cleanName} (${slug})`
+}
 
 export default function TenantGuidePage() {
   const goDoc = useGoDoc()
+  const { accessToken } = useAuth()
+  const [remoteAccounts, setRemoteAccounts] = useState<ConsoleAccount[]>([])
+  const [selectedAccount, setSelectedAccount] = useState(DEFAULT_TENANT_GUIDE_ACCOUNT)
+
+  const loadAccounts = useCallback(async () => {
+    if (!accessToken) return
+    try {
+      const session = await fetchConsoleSession(accessToken)
+      setRemoteAccounts(session.accounts ?? [])
+    } catch {
+      setRemoteAccounts([])
+    }
+  }, [accessToken])
+
+  useEffect(() => {
+    if (!accessToken) return
+    let active = true
+    fetchConsoleSession(accessToken)
+      .then((session) => {
+        if (active) setRemoteAccounts(session.accounts ?? [])
+      })
+      .catch(() => {
+        if (active) setRemoteAccounts([])
+      })
+    return () => {
+      active = false
+    }
+  }, [accessToken])
+  useReloadOnBackendChange(loadAccounts)
+
+  const accountOptions = useMemo<VsGuideAccountOption[]>(() => {
+    const accountMap = new Map<string, string>()
+    for (const builtin of BUILTIN_TENANT_GUIDE_ACCOUNTS) {
+      const slug = normalizeTenantGuideAccountSlug(builtin.slug)
+      if (slug) accountMap.set(slug, builtin.label)
+    }
+    const visibleRemoteAccounts = accessToken ? remoteAccounts : []
+    for (const account of visibleRemoteAccounts) {
+      const slug = normalizeTenantGuideAccountSlug(account.public_account_id || account.app_name)
+      if (!slug) continue
+      accountMap.set(slug, formatAccountOptionLabel(account.display_name || slug, slug))
+    }
+    return [
+      { value: DEFAULT_TENANT_GUIDE_ACCOUNT, label: "通用" },
+      ...Array.from(accountMap, ([value, label]) => ({ value, label })),
+    ]
+  }, [accessToken, remoteAccounts])
+
+  const activeAccount = accountOptions.some((option) => option.value === selectedAccount)
+    ? selectedAccount
+    : DEFAULT_TENANT_GUIDE_ACCOUNT
+
+  const publicDownloadPath = buildTenantGuideDownloadPath(activeAccount)
+  const downloadFilename = buildTenantGuideDownloadFilename(activeAccount)
 
   const toc = useMemo(
     () => [
@@ -59,8 +129,14 @@ export default function TenantGuidePage() {
             。
           </>
         }
-        publicDownloadPath="/docs/tenant-guide/get-markdown-latest"
-        downloadFilename="storagent-tenant-guide-v1.md"
+        publicDownloadPath={publicDownloadPath}
+        downloadFilename={downloadFilename}
+        accountSelector={{
+          value: activeAccount,
+          options: accountOptions,
+          onChange: setSelectedAccount,
+          ariaLabel: "选择导出文档对应的虚拟账号",
+        }}
       />
 
       <section id="tenant-overview" className="mt-8 scroll-m-24">

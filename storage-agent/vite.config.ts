@@ -4,41 +4,80 @@ import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig, type Connect, type Plugin } from "vite"
-import { generateTenantGuideMarkdown } from "./src/pages/docs/tenant-guide-content.ts"
+import {
+  buildTenantGuideDownloadFilename,
+  generateAppsTenantGuideMarkdown,
+  generateTenantGuideAccountTemplateMarkdown,
+  generateTenantGuideMarkdown,
+  generateTenantGuideMarkdownForAccount,
+} from "./src/pages/docs/tenant-guide-content.ts"
 import { generateVirtualAccountGuideMarkdown } from "./src/pages/docs/virtual-account-guide-content.ts"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-const PUBLIC_DOCS_MARKDOWN = [
+const STATIC_PUBLIC_DOCS = [
   {
-    routePath: "/docs/virtual-account-guide/get-markdown-latest",
     fileName: "_public-docs/virtual-account-guide.md",
-    downloadName: "storagent-virtual-account-guide-v1.md",
     render: generateVirtualAccountGuideMarkdown,
   },
   {
-    routePath: "/docs/tenant-guide/get-markdown-latest",
     fileName: "_public-docs/tenant-guide.md",
-    downloadName: "storagent-tenant-guide-v1.md",
     render: generateTenantGuideMarkdown,
+  },
+  {
+    fileName: "_public-docs/tenant-guide-apps.md",
+    render: generateAppsTenantGuideMarkdown,
+  },
+  {
+    fileName: "_public-docs/tenant-guide-account-template.md",
+    render: generateTenantGuideAccountTemplateMarkdown,
   },
 ] as const
 
+const TENANT_GUIDE_PATH_RE =
+  /^\/docs\/tenant-guide\/(?:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/)?get-markdown-latest(?:\.md)?$/
+
+function resolvePublicDocResponse(
+  rawUrl: string,
+): { downloadName: string; content: string } | null {
+  const url = new URL(rawUrl, "http://localhost")
+  const pathname = url.pathname
+
+  if (
+    pathname === "/docs/virtual-account-guide/get-markdown-latest" ||
+    pathname === "/docs/virtual-account-guide/get-markdown-latest.md"
+  ) {
+    return {
+      downloadName: "storagent-virtual-account-guide-v1.md",
+      content: generateVirtualAccountGuideMarkdown(),
+    }
+  }
+
+  const tenantMatch = pathname.match(TENANT_GUIDE_PATH_RE)
+  if (!tenantMatch) return null
+
+  const accountParam =
+    tenantMatch[1] ??
+    url.searchParams.get("account") ??
+    url.searchParams.get("virtual_account")
+  return {
+    downloadName: buildTenantGuideDownloadFilename(accountParam),
+    content: generateTenantGuideMarkdownForAccount(accountParam),
+  }
+}
+
 function registerPublicDocsMiddleware(middlewares: Connect.Server): void {
   middlewares.use((req, res, next) => {
-    const pathname = (req.url ?? "").split("?")[0]
-    const match = PUBLIC_DOCS_MARKDOWN.find(
-      (entry) => pathname === entry.routePath || pathname === `${entry.routePath}.md`,
-    )
-    if (!match) {
+    const doc = req.url ? resolvePublicDocResponse(req.url) : null
+    if (!doc) {
       next()
       return
     }
     res.statusCode = 200
     res.setHeader("Content-Type", "text/markdown; charset=utf-8")
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0")
-    res.setHeader("Content-Disposition", `attachment; filename="${match.downloadName}"`)
-    res.end(match.render(), "utf-8")
+    res.setHeader("Content-Disposition", `attachment; filename="${doc.downloadName}"`)
+    res.end(doc.content, "utf-8")
   })
 }
 
@@ -52,7 +91,7 @@ function emitPublicDocsMarkdownPlugin(): Plugin {
       registerPublicDocsMiddleware(server.middlewares)
     },
     generateBundle() {
-      for (const entry of PUBLIC_DOCS_MARKDOWN) {
+      for (const entry of STATIC_PUBLIC_DOCS) {
         this.emitFile({
           type: "asset",
           fileName: entry.fileName,

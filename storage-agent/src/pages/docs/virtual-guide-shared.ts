@@ -41,6 +41,11 @@ export type VsGuideModuleGroup = VsGuideModule & {
   endpoints: VsGuideEndpoint[]
 }
 
+export type VsGuideAccountOption = {
+  value: string
+  label: string
+}
+
 export type VsErrorRow = readonly [code: string, status: string, meaning: string, action: string]
 
 export const VS_EXAMPLE_META: Record<

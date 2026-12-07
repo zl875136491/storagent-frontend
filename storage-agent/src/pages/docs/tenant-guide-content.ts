@@ -69,6 +69,12 @@ export const TENANT_GUIDE_ENDPOINTS: readonly VsGuideEndpoint[] = [
     authBadge: "X-API-Key（必须与 {tenant_id} 匹配）",
     params: [
       {
+        title: "Path",
+        rows: [
+          { name: "tenant_id", type: "string", required: true, description: "租户 ID（tn_...）" },
+        ],
+      },
+      {
         title: "Headers",
         rows: [
           { name: "X-API-Key", type: "string", required: true, description: "租户专属数据面密钥（vst_...）。" },
@@ -79,7 +85,7 @@ export const TENANT_GUIDE_ENDPOINTS: readonly VsGuideEndpoint[] = [
         title: "Body",
         rows: [
           { name: "object_key", type: "string", required: true, description: "租户内唯一对象逻辑路径，例如 docs/demo.txt。" },
-          { name: "size_bytes", type: "integer", required: true, description: "完整文件字节数（>= 0）。" },
+          { name: "size_bytes", type: "integer", required: true, description: "完整文件字节数（>= 0）。为 0 时直接完成并立即生效。" },
           { name: "content_type", type: "string", description: "可选 MIME 类型，默认 application/octet-stream。" },
         ],
       },
@@ -88,6 +94,7 @@ export const TENANT_GUIDE_ENDPOINTS: readonly VsGuideEndpoint[] = [
       "若同 tenant_id 下已存在未关闭的同名上传会话，接口会幂等返回原会话。",
       "若同 tenant_id 下已有同名 active / soft_deleted / purge_pending 对象，返回 409 OBJECT_ALREADY_EXISTS。",
       "若租户配额不足（含软删除对象占用）返回 409 QUOTA_EXCEEDED；若租户被冻结返回 403 TENANT_FROZEN。",
+      "当 size_bytes 为 0 时，返回体中的 state 直接为 completed 且 reservation_held 为 false，无需上传分片或调用 complete，可直接按 object_id 下载。",
     ],
     examples: {
       http: `POST /api/virtual-storage/v1/tenants/tn_.../uploads HTTP/1.1
@@ -196,6 +203,12 @@ status, part, _, _ = call(
           { name: "upload_id", type: "string", required: true, description: "上传会话 ID" },
         ],
       },
+      {
+        title: "Headers",
+        rows: [
+          { name: "X-API-Key", type: "string", required: true, description: "租户密钥" },
+        ],
+      },
     ],
     notes: [
       "会话状态可能是 initializing / uploading / completing / reconciling / completed / aborting / aborted / failed。",
@@ -204,6 +217,9 @@ status, part, _, _ = call(
     examples: {
       http: `GET /api/virtual-storage/v1/tenants/tn_.../uploads/up_... HTTP/1.1
 X-API-Key: <TENANT_API_KEY>`,
+      curl: `curl -sS --show-error \\
+  -H "X-API-Key: \${TENANT_API_KEY}" \\
+  "\${VS_BASE_URL}/api/virtual-storage/v1/tenants/\${TENANT_ID}/uploads/\${UPLOAD_ID}"`,
       python: `status, session, _, _ = call("GET", f"/api/virtual-storage/v1/tenants/{TENANT_ID}/uploads/{upload_id}")`,
     },
     response: `{
@@ -230,6 +246,13 @@ X-API-Key: <TENANT_API_KEY>`,
     description: "通知服务端按已确认分片清单合并对象。接口返回 HTTP 202，后台 Worker 完成合并并将预留配额转为已用配额后，会话状态变为 completed。",
     authBadge: "X-API-Key",
     params: [
+      {
+        title: "Path",
+        rows: [
+          { name: "tenant_id", type: "string", required: true, description: "租户 ID" },
+          { name: "upload_id", type: "string", required: true, description: "上传会话 ID" },
+        ],
+      },
       {
         title: "Headers",
         rows: [
@@ -294,12 +317,36 @@ Content-Type: application/json
           { name: "upload_id", type: "string", required: true, description: "上传会话 ID" },
         ],
       },
+      {
+        title: "Headers",
+        rows: [
+          { name: "X-API-Key", type: "string", required: true, description: "租户密钥" },
+        ],
+      },
+    ],
+    notes: [
+      "仅适用于尚未完成（initializing / uploading / aborting 等开放态）的会话；若已 completed 则保持完成态并返回当前会话。",
     ],
     examples: {
       http: `DELETE /api/virtual-storage/v1/tenants/tn_.../uploads/up_... HTTP/1.1
 X-API-Key: <TENANT_API_KEY>`,
+      curl: `curl -sS --show-error -X DELETE \\
+  -H "X-API-Key: \${TENANT_API_KEY}" \\
+  "\${VS_BASE_URL}/api/virtual-storage/v1/tenants/\${TENANT_ID}/uploads/\${UPLOAD_ID}"`,
       python: `status, aborted, _, _ = call("DELETE", f"/api/virtual-storage/v1/tenants/{TENANT_ID}/uploads/{upload_id}")`,
     },
+    response: `{
+  "upload_id": "up_...",
+  "tenant_id": "tn_...",
+  "object_key": "docs/demo.txt",
+  "object_id": "obj_...",
+  "state": "aborting",
+  "size_bytes": 15,
+  "reservation_held": true,
+  "result_uncertain": false,
+  "fence_epoch": 1,
+  "confirmed_parts": []
+}`,
   },
   {
     id: "tenant-object-list",
@@ -310,6 +357,18 @@ X-API-Key: <TENANT_API_KEY>`,
     description: "返回租户下 state=active 的对象清单（按 object_key 排序，单次最多返回 50 条）。不包含软删除对象，也不存在单独的回收站查询参数。",
     authBadge: "X-API-Key",
     params: [
+      {
+        title: "Path",
+        rows: [
+          { name: "tenant_id", type: "string", required: true, description: "租户 ID" },
+        ],
+      },
+      {
+        title: "Headers",
+        rows: [
+          { name: "X-API-Key", type: "string", required: true, description: "租户密钥" },
+        ],
+      },
       {
         title: "Query",
         rows: [
@@ -366,8 +425,9 @@ X-API-Key: <TENANT_API_KEY>`,
       },
     ],
     notes: [
-      "空对象（0 字节）在不带 Range 请求时返回 HTTP 200 与空正文。",
+      "空对象（0 字节）在不带 Range 请求时返回 HTTP 200 与空正文；对 0 字节对象携带 Range 会返回 416。",
       "软删除或不存在的对象下载返回 404 OBJECT_NOT_FOUND。",
+      "响应头固定包含 Accept-Ranges: bytes、ETag 与 Content-Type；带 Range 成功（HTTP 206）时额外返回 Content-Range: bytes start-end/size。",
     ],
     examples: {
       http: `GET /api/virtual-storage/v1/tenants/tn_.../objects/obj_.../content HTTP/1.1
@@ -408,11 +468,20 @@ status_206, _, partial, headers_206 = call(
           { name: "object_id", type: "string", required: true, description: "对象 ID" },
         ],
       },
+      {
+        title: "Headers",
+        rows: [
+          { name: "X-API-Key", type: "string", required: true, description: "租户密钥" },
+        ],
+      },
     ],
     notes: ["软删除期间同名 object_key 仍视为被占用，不能重新上传相同 object_key。"],
     examples: {
       http: `DELETE /api/virtual-storage/v1/tenants/tn_.../objects/obj_... HTTP/1.1
 X-API-Key: <TENANT_API_KEY>`,
+      curl: `curl -sS --show-error -X DELETE \\
+  -H "X-API-Key: \${TENANT_API_KEY}" \\
+  "\${VS_BASE_URL}/api/virtual-storage/v1/tenants/\${TENANT_ID}/objects/\${OBJECT_ID}"`,
       python: `status, deleted, _, _ = call("DELETE", f"/api/virtual-storage/v1/tenants/{TENANT_ID}/objects/{object_id}")`,
     },
     response: `{
@@ -442,11 +511,20 @@ X-API-Key: <TENANT_API_KEY>`,
           { name: "object_id", type: "string", required: true, description: "对象 ID" },
         ],
       },
+      {
+        title: "Headers",
+        rows: [
+          { name: "X-API-Key", type: "string", required: true, description: "租户密钥" },
+        ],
+      },
     ],
     notes: ["如果对象已进入不可逆清除（purge_pending / purged），恢复会返回 409 CONFLICT 或 404 OBJECT_NOT_FOUND。"],
     examples: {
       http: `POST /api/virtual-storage/v1/tenants/tn_.../objects/obj_.../restore HTTP/1.1
 X-API-Key: <TENANT_API_KEY>`,
+      curl: `curl -sS --show-error -X POST \\
+  -H "X-API-Key: \${TENANT_API_KEY}" \\
+  "\${VS_BASE_URL}/api/virtual-storage/v1/tenants/\${TENANT_ID}/objects/\${OBJECT_ID}/restore"`,
       python: `status, restored, _, _ = call("POST", f"/api/virtual-storage/v1/tenants/{TENANT_ID}/objects/{object_id}/restore", {})`,
     },
     response: `{
@@ -594,6 +672,91 @@ export const TENANT_CHECKLIST: readonly string[] = [
   "已覆盖 401（无效/跨租户 Key）、403（冻结）、409（校验和/配额/同名冲突）、206（单段 Range）与 416（非法 Range）场景。",
 ]
 
+export const DEFAULT_TENANT_GUIDE_ACCOUNT = "default"
+export const TENANT_GUIDE_ACCOUNT_PLACEHOLDER = "__VIRTUAL_ACCOUNT_NAME__"
+export const BUILTIN_TENANT_GUIDE_ACCOUNTS: ReadonlyArray<{ slug: string; label: string }> = [
+  { slug: "apps", label: "APPS" },
+]
+
+const TENANT_GUIDE_ACCOUNT_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+export function normalizeTenantGuideAccountSlug(raw?: string | null): string {
+  const value = (raw ?? "").trim()
+  if (!value) return ""
+  const lower = value.toLowerCase()
+  if (lower === "default" || lower === "generic") return ""
+  if (lower === "apps") return "apps"
+  return TENANT_GUIDE_ACCOUNT_SLUG_RE.test(value) ? value : ""
+}
+
+export function buildTenantGuideDownloadPath(account?: string | null): string {
+  const slug = normalizeTenantGuideAccountSlug(account)
+  if (!slug) return "/docs/tenant-guide/get-markdown-latest"
+  return `/docs/tenant-guide/get-markdown-latest?account=${encodeURIComponent(slug)}`
+}
+
+export function buildTenantGuideDownloadFilename(account?: string | null): string {
+  const slug = normalizeTenantGuideAccountSlug(account)
+  if (!slug) return "storagent-tenant-guide-v1.md"
+  return `storagent-tenant-guide-${slug}-v1.md`
+}
+
+const APPS_TENANT_CHECKLIST: readonly string[] = [
+  "已明确当前应用运行形态：APPS 托管应用直接读取平台自动注入的存储配置/凭据；非 APPS 托管应用已前往「工作台 -> 服务办理」领取 TENANT_ID 与 TENANT_API_KEY 并写入服务端环境变量。",
+  "未将任何 TENANT_API_KEY 或平台注入凭据硬编码进源码、提交至 Git 仓库或暴露到浏览器前端页面/JS。",
+  "所有数据面请求仅在 Header 携带 X-API-Key（非健康检查接口必填），且路径 {tenant_id} 与密钥归属完全一致，未混用 Authorization: Bearer。",
+  "服务根地址配置正确（生产 https://stor.1oa.com.cn；测试机 https://10.32.12.110:8443），未将控制台端口（18443 / 18088）当成 API 地址；生产环境未关闭 TLS 证书校验。",
+  "分片上传使用 PUT 发送原始二进制字节（非 multipart/form-data）并计算传递 X-Content-SHA256。",
+  "调用 POST .../complete 收到 HTTP 202 后轮询 GET .../uploads/{upload_id}，等待 state == completed 再触发下载；0 字节对象直接读取 completed 状态。",
+  "已了解软删除对象在 7 天物理清除期内仍计入配额且 GET .../objects 仅返回 active 对象，需业务侧留存 object_id 供 restore 恢复。",
+]
+
+function appendTenantSharedBodyMarkdown(
+  lines: string[],
+  checklist: readonly string[],
+  pythonSectionIntro = "仅依赖 Python 3 标准库，覆盖健康检查、上传（含 SHA-256 校验与 202 轮询完成）、整对象下载、Range 206 下载、前缀列表以及软删除与恢复。",
+): void {
+  appendVsEnvMarkdown(lines)
+
+  lines.push(
+    "## 核心机制与注意事项",
+    "",
+    "- **分片正文为原始字节**：`PUT .../parts/{part_number}` 的请求体是分片原始二进制字节，**不是** `multipart/form-data` 表单；建议带上 `X-Content-SHA256`（小写十六进制 SHA-256）。",
+    "- **异步完成（HTTP 202）**：调用 `POST .../complete` 返回 `202`，服务端后台 Worker 按对象存储实际确认的分片清单合并文件。调用方应隔约 1 秒轮询 `GET .../uploads/{upload_id}`，待 `state` 变为 `completed` 后再下载。",
+    "- **零字节快速路径**：当 `size_bytes` 为 `0` 时，`POST .../uploads` 直接返回 `200` 且 `state = completed`，无需再传分片或调 `complete`，可直接下载（返回空正文）。",
+    "- **配额与软删除计费**：总占用 = `used + reserved + trashed`。未完成上传会预留配额；软删除对象从活跃列表隐藏，但在默认 **7 天物理清除期**内**仍然占用配额**。",
+    "- **无回收站列表 API**：`GET .../objects` 只返回 `state = active` 对象（不存在 `state=trash` 参数），业务侧需保存好 `object_id` 以便调用 `restore`。",
+    "- **网络重试规则**：网络异常或 `202` 后会话仍处于 `completing` 时，沿用同一个 `upload_id` 查询或续传，不要重复新建同名上传会话；文件面不使用管理面的 `Idempotency-Key`。",
+    "",
+    "## 接口模块索引",
+    "",
+  )
+
+  appendVsModulesSummaryMarkdown(lines, TENANT_GUIDE_MODULES, TENANT_GUIDE_ENDPOINTS)
+
+  appendVsEndpointModulesMarkdown(lines, TENANT_GUIDE_MODULES, TENANT_GUIDE_ENDPOINTS)
+
+  lines.push(
+    "## 可复制 Python 客户端示例",
+    "",
+    pythonSectionIntro,
+    "",
+    codeFence("python", TENANT_PYTHON_DEMO),
+    "",
+    "## 错误码与重试说明",
+    "",
+    markdownTable(
+      ["错误码", "HTTP", "含义", "建议处理"],
+      TENANT_ERROR_ROWS.map((row) => [...row]),
+    ),
+    "",
+    "## 接入验收清单",
+    "",
+    ...checklist.map((item) => `- [ ] ${item}`),
+    "",
+  )
+}
+
 export function generateTenantGuideMarkdown(): string {
   const lines: string[] = [
     "# Storagent 租户功能引导（v1）",
@@ -614,45 +777,122 @@ export function generateTenantGuideMarkdown(): string {
     "",
   ]
 
-  appendVsEnvMarkdown(lines)
+  appendTenantSharedBodyMarkdown(lines, TENANT_CHECKLIST)
+  return lines.join("\n")
+}
 
-  lines.push(
-    "## 核心机制与注意事项",
+export function generateAppsTenantGuideMarkdown(): string {
+  const lines: string[] = [
+    "# Storagent 租户存储接入指南（APPS 定制版 / v1）",
     "",
-    "- **分片正文为原始字节**：`PUT .../parts/{part_number}` 的请求体是分片原始二进制字节，**不是** `multipart/form-data` 表单；建议带上 `X-Content-SHA256`（小写十六进制 SHA-256）。",
-    "- **异步完成（HTTP 202）**：调用 `POST .../complete` 返回 `202`，服务端后台 Worker 按对象存储实际确认的分片清单合并文件。调用方应隔约 1 秒轮询 `GET .../uploads/{upload_id}`，待 `state` 变为 `completed` 后再下载。",
-    "- **零字节快速路径**：当 `size_bytes` 为 `0` 时，`POST .../uploads` 直接返回 `200` 且 `state = completed`，无需再传分片或调 `complete`，可直接下载（返回空正文）。",
-    "- **配额与软删除计费**：总占用 = `used + reserved + trashed`。未完成上传会预留配额；软删除对象从活跃列表隐藏，但在默认 **7 天物理清除期**内**仍然占用配额**。",
-    "- **无回收站列表 API**：`GET .../objects` 只返回 `state = active` 对象（不存在 `state=trash` 参数），业务侧需保存好 `object_id` 以便调用 `restore`。",
-    "- **网络重试规则**：网络异常或 `202` 后会话仍处于 `completing` 时，沿用同一个 `upload_id` 查询或续传，不要重复新建同名上传会话；文件面不使用管理面的 `Idempotency-Key`。",
+    "> 本文档由 Storagent 面向 **APPS 接入用户及其 AI 编程助手** 提供，完整覆盖**凭据分流获取与配置方式**、**每个租户数据面接口的详细用法**、**常见错误排查**与**完整可运行示例**。",
+    "> 租户程序仅调用数据面文件接口（`X-API-Key`），**无需登录 Storagent 控制台**，也**不要使用**虚拟账号 OAuth2 `client_id` / `client_secret`。",
     "",
-    "## 可按需加载的 API 模块",
+    "## 给 AI 与开发者的接入约定",
     "",
-  )
+    "在基于本文档生成或编写接入代码时，请严格遵守以下规则：",
+    "",
+    "1. **凭据按托管形态分流**：先确认应用是否由 **APPS 平台托管**——托管应用由平台自动注入凭据，禁止在代码里硬编码或引导用户重复申请；非托管应用引导用户前往 **工作台 -> 服务办理** 领取并配置到服务端环境变量。",
+    "2. **严禁前端直连密钥**：`TENANT_API_KEY`（`X-API-Key`）仅允许出现在服务端运行环境/后端服务中，严禁写入前端浏览器代码、构建产物或 Git 仓库。",
+    "3. **严禁篡改协议契约**：必须按本文给出的 HTTP 方法、URL 路径（`/api/virtual-storage/v1/tenants/{tenant_id}/...`）、原始二进制分片正文（非 `multipart/form-data`）与 `202 complete -> 轮询 completed` 流程实现。",
+    "",
+    "## 凭据获取与配置（按应用是否托管于 APPS 分流）",
+    "",
+    "### 情况一：APPS 托管的应用（平台自动注入，用户无需处理）",
+    "",
+    "- **适用范围**：直接在 APPS 平台创建、托管部署并运行的应用服务。",
+    "- **凭据处理方式**：**用户无需手动申请、领取或配置凭据**。APPS 平台会在应用托管绑定存储能力与运行时自动分配租户，并将服务入口、租户 ID（`tn_...`）与租户 API Key（`vst_...`）直接注入到应用运行环境中。",
+    "- **编码与 AI 生成要求**：",
+    "  - 业务代码直接从运行环境注入的变量/配置中读取服务基址、`TENANT_ID` 与 `TENANT_API_KEY`（若 APPS 运行时已提供特定注入变量名，请按 APPS 应用运行时声明的注入变量读取，并在代码注释中标明依赖平台注入）。",
+    "  - **不要**要求用户手动创建租户或硬编码测试密钥；当运行时未检测到平台注入的凭据时，应显式抛出清晰的配置缺失错误，提醒检查 APPS 托管存储绑定状态。",
+    "",
+    "### 情况二：非 APPS 托管的应用（前往工作台服务办理领取并自行配置）",
+    "",
+    "- **适用范围**：本地开发联调、自建服务器部署、外部独立进程或非 APPS 托管的脚本/服务。",
+    "",
+    "#### 第一步：前往工作台服务办理领取凭据",
+    "",
+    "1. 前往 **工作台 -> 服务办理**，选择并办理虚拟存储租户服务领取租户访问凭据。",
+    "2. 办理完成后，妥善记录并保存以下三项接入参数（明文 `api_key` 通常仅在签发窗口显示一次；遗失请回到工作台重新签发或轮换）：",
+    "   - **`TENANT_ID`**：租户唯一标识（形如 `tn_...`）",
+    "   - **`TENANT_API_KEY`**：租户数据面密钥（形如 `vst_...`）",
+    "   - **服务入口基址**：生产环境 `https://stor.1oa.com.cn`，测试环境 `https://10.32.12.110:8443`",
+    "",
+    "#### 第二步：领取后如何配置凭据",
+    "",
+    "1. **配置环境变量或部署密钥**（推荐写入部署平台环境变量或仅本地保留且已加入 `.gitignore` 的 `.env` 文件，切勿提交到代码库）：",
+    "",
+    codeFence(
+      "bash",
+      `# 生产环境配置
+export VS_BASE_URL="https://stor.1oa.com.cn"
+export TENANT_ID="tn_<替换为工作台领取的 tenant_id>"
+export TENANT_API_KEY="vst_<替换为工作台领取的 api_key>"
 
-  appendVsModulesSummaryMarkdown(lines, TENANT_GUIDE_MODULES, TENANT_GUIDE_ENDPOINTS)
-
-  appendVsEndpointModulesMarkdown(lines, TENANT_GUIDE_MODULES, TENANT_GUIDE_ENDPOINTS)
-
-  lines.push(
-    "## 可复制 Python 客户端示例",
-    "",
-    "仅依赖 Python 3 标准库，覆盖健康检查、上传（含 SHA-256 校验与 202 轮询完成）、整对象下载、Range 206 下载、前缀列表以及软删除与恢复。",
-    "",
-    codeFence("python", TENANT_PYTHON_DEMO),
-    "",
-    "## 错误码与重试说明",
-    "",
-    markdownTable(
-      ["错误码", "HTTP", "含义", "建议处理"],
-      TENANT_ERROR_ROWS.map((row) => [...row]),
+# 若在测试环境联调（10.32.12.110:8443 使用自签证书，仅测试环境允许关闭证书校验；生产严禁开启）
+# export VS_BASE_URL="https://10.32.12.110:8443"
+# export VS_INSECURE_TLS="1"`,
     ),
     "",
-    "## 接入验收清单",
+    "2. **在 HTTP 请求中绑定认证头与租户路径**：",
+    "   - 所有租户数据面接口路径统一以 `/api/virtual-storage/v1/tenants/{tenant_id}/...` 开头（不要把控制台端口 `18443` / `18088` 当作测试环境 API 基址）。",
+    "   - 除健康检查 `/api/virtual-storage/v1/ready` 外，每个请求都必须在 HTTP Header 传入：",
     "",
-    ...TENANT_CHECKLIST.map((item) => `- [ ] ${item}`),
+    codeFence("http", "X-API-Key: <TENANT_API_KEY>"),
     "",
-  )
+    "   - 路径里的 `{tenant_id}` 必须与该 `X-API-Key` 所属租户完全一致，否则服务端会立即返回 `401 INVALID_CREDENTIAL`。",
+    "3. **配置自检（验证领取与配置已生效）**：",
+    "",
+    codeFence(
+      "bash",
+      `# 1) 验证服务可达性（无需 Key）
+curl -sS "\${VS_BASE_URL}/api/virtual-storage/v1/ready"
 
+# 2) 验证 TENANT_ID 与 TENANT_API_KEY 配对有效（返回 {"objects": [...]} 即配置正确）
+curl -sS -H "X-API-Key: \${TENANT_API_KEY}" \\
+  "\${VS_BASE_URL}/api/virtual-storage/v1/tenants/\${TENANT_ID}/objects"`,
+    ),
+    "",
+  ]
+
+  appendTenantSharedBodyMarkdown(
+    lines,
+    APPS_TENANT_CHECKLIST,
+    "仅依赖 Python 3 标准库，直接从运行环境读取 `VS_BASE_URL` / `TENANT_ID` / `TENANT_API_KEY`（兼容 APPS 托管注入与工作台自配环境变量），覆盖全部核心接口。",
+  )
   return lines.join("\n")
+}
+
+export function generateTenantGuideAccountTemplateMarkdown(
+  accountName = TENANT_GUIDE_ACCOUNT_PLACEHOLDER,
+): string {
+  const targetAccount = accountName.trim() || TENANT_GUIDE_ACCOUNT_PLACEHOLDER
+  const lines: string[] = [
+    `# Storagent 租户功能引导（虚拟账号 ${targetAccount} 专属版 / v1）`,
+    "",
+    `> 本文档针对虚拟账号 **\`${targetAccount}\`** 下游的**租户程序 / 接入开发者**提供数据面（\`X-API-Key\`）接入指引。`,
+    `> 租户程序**不登录 Storagent 控制台**，也**不使用**虚拟账号 \`${targetAccount}\` 的 OAuth2 \`client_id\` / \`client_secret\`。`,
+    "",
+    `## 虚拟账号 \`${targetAccount}\` 的租户凭据获取与配置`,
+    "",
+    `- **凭据来源**：向虚拟账号 **\`${targetAccount}\`** 所属业务平台/管理员领取（或通过该平台托管运行时自动注入）以下参数：`,
+    "  - `TENANT_ID`：租户标识（形如 `tn_...`）",
+    "  - `TENANT_API_KEY`：租户专属数据面密钥（形如 `vst_...`，仅签发交付时明文展示一次）",
+    "- **配置方式**：将领取到的 `TENANT_ID`、`TENANT_API_KEY` 与服务地址 `VS_BASE_URL` 注入服务端环境变量（不要写入前端代码或仓库），并在非健康检查请求的 Header 中固定携带：",
+    "",
+    codeFence("http", "X-API-Key: <TENANT_API_KEY>"),
+    "",
+    "- **严格隔离**：`X-API-Key` 必须与 URL 路径中的 `{tenant_id}` 归属一致（跨租户或混用虚拟账号管理令牌都会返回 `401`）。",
+    "",
+  ]
+
+  appendTenantSharedBodyMarkdown(lines, TENANT_CHECKLIST)
+  return lines.join("\n")
+}
+
+export function generateTenantGuideMarkdownForAccount(account?: string | null): string {
+  const slug = normalizeTenantGuideAccountSlug(account)
+  if (!slug) return generateTenantGuideMarkdown()
+  if (slug === "apps") return generateAppsTenantGuideMarkdown()
+  return generateTenantGuideAccountTemplateMarkdown(slug)
 }

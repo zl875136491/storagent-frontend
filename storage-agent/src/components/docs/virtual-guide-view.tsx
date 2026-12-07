@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { Check, Copy, Download } from "lucide-react"
 import { copyTextToClipboard } from "@/lib/copy-to-clipboard"
 import { ApiEndpoint, ApiParamTable } from "@/components/docs/api"
@@ -9,6 +9,7 @@ import {
   VS_ENV_ROWS,
   VS_EXAMPLE_META,
   type VsErrorRow,
+  type VsGuideAccountOption,
   type VsGuideEndpoint,
   type VsGuideExampleVariant,
   type VsGuideModule,
@@ -23,6 +24,7 @@ export function VsGuideHeader({
   publicDownloadPath,
   downloadFilename,
   downloadLabel = "下载 Markdown 接入文档",
+  accountSelector,
 }: {
   title: string
   badge?: string
@@ -30,15 +32,30 @@ export function VsGuideHeader({
   publicDownloadPath: string
   downloadFilename: string
   downloadLabel?: string
+  accountSelector?: {
+    value: string
+    options: readonly VsGuideAccountOption[]
+    onChange: (value: string) => void
+    ariaLabel?: string
+  }
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copiedPath, setCopiedPath] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  const copied = copiedPath === publicDownloadPath
 
   const handleCopyLink = async () => {
-    const absoluteUrl = `${window.location.origin}${publicDownloadPath}`
+    const targetPath = publicDownloadPath
+    const absoluteUrl = `${window.location.origin}${targetPath}`
     const ok = await copyTextToClipboard(absoluteUrl)
     if (!ok) return
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    setCopiedPath(targetPath)
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedPath((current) => (current === targetPath ? null : current))
+      copyTimerRef.current = null
+    }, 1600)
   }
 
   return (
@@ -53,8 +70,24 @@ export function VsGuideHeader({
         <DocLead>{lead}</DocLead>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {accountSelector ? (
+          <select
+            aria-label={accountSelector.ariaLabel ?? "选择文档版本"}
+            data-testid="vs-guide-account-select"
+            value={accountSelector.value}
+            onChange={(event) => accountSelector.onChange(event.target.value)}
+            className="h-9 max-w-[14rem] rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {accountSelector.options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <button
           type="button"
+          data-testid="vs-guide-copy-link"
           onClick={() => void handleCopyLink()}
           className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="复制免登录下载链接"
@@ -66,6 +99,7 @@ export function VsGuideHeader({
         <a
           href={publicDownloadPath}
           download={downloadFilename}
+          data-testid="vs-guide-download-link"
           className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={downloadLabel}
         >
