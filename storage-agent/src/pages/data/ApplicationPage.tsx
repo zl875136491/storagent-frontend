@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { BellRing, Check, Circle, Expand, Gauge, Globe, Info, Loader2, Plus, Settings2, Trash2, XCircle } from "lucide-react"
 import { useSearchParams } from "react-router-dom"
@@ -30,6 +30,8 @@ import { showErrorToast, showSuccessToast } from "../../api/toast"
 import { useNavigationLeaveBlock } from "../../contexts/NavigationLeaveBlockContext"
 import { Modal } from "../../components/Modal"
 import { ListErrorState } from "../../components/ListErrorState"
+import { ListScopeFilter, type ListScope } from "../../components/ListScopeFilter"
+import { isMyApplication } from "../../lib/ownership"
 import { Button } from "../../components/ui/button"
 import { Card, CardContent } from "../../components/ui/card"
 import { DialogFooter } from "../../components/ui/dialog"
@@ -249,14 +251,13 @@ export default function ApplicationPage() {
   const canApprove = hasPermission(user, PERMISSIONS.applicationManage)
   const canManageQuota = hasPermission(user, PERMISSIONS.applicationQuotaManage)
   const canManageApp = (app: Application) => (
-    canApprove
-    || app.author?.username === user?.username
-    || app.author?.id === user?.id
+    canApprove || isMyApplication(app, user)
   )
   const { beginBlock, endBlock } = useNavigationLeaveBlock()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [applications, setApplications] = useState<Application[]>([])
+  const [scope, setScope] = useState<ListScope>("mine")
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [approvalTarget, setApprovalTarget] = useState<Application | null>(null)
@@ -690,6 +691,12 @@ export default function ApplicationPage() {
   const approvalModalTitle =
     approvalPhase === "confirm" ? "确认授权应用" : "应用授权进度"
 
+  const myApplications = useMemo(
+    () => applications.filter((app) => isMyApplication(app, user)),
+    [applications, user],
+  )
+  const visibleApplications = scope === "mine" ? myApplications : applications
+
   return (
     <div className="mx-auto max-w-8xl">
       <div className="mb-4 flex items-center justify-between gap-3">
@@ -711,6 +718,23 @@ export default function ApplicationPage() {
         </div>
       </div>
 
+      {!loadError ? (
+        <ListScopeFilter
+          value={scope}
+          onValueChange={setScope}
+          ariaLabel="应用范围"
+          mineCount={loading ? undefined : myApplications.length}
+          allCount={loading ? undefined : applications.length}
+          hint={
+            loading
+              ? undefined
+              : scope === "mine"
+                ? "仅展示我创建的应用"
+                : "展示系统全部应用"
+          }
+        />
+      ) : null}
+
       {loading ? (
         <BrandLoading label="正在加载应用列表..." />
       ) : loadError ? (
@@ -728,9 +752,27 @@ export default function ApplicationPage() {
             </div>
           </CardContent>
         </Card>
+      ) : visibleApplications.length === 0 ? (
+        <Card className="flex min-h-[160px] flex-col items-center justify-center border-dashed bg-muted/40">
+          <CardContent className="flex flex-col items-center gap-2 pt-0 text-center">
+            <div className="text-sm font-medium text-foreground">暂无我创建的应用</div>
+            <div className="text-xs text-muted-foreground">
+              你可以点击右上角「新建应用」，或切换到「全部」查看系统中的其他应用。
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              onClick={() => setScope("all")}
+            >
+              查看全部应用（{applications.length}）
+            </Button>
+          </CardContent>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {applications.map((app) => (
+          {visibleApplications.map((app) => (
             <Card key={app.id} className="flex flex-col">
               <CardContent className="pt-4 text-[11px] text-muted-foreground">
                 <div className="mb-2 flex items-start justify-between gap-2">

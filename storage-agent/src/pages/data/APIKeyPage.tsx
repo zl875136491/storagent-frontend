@@ -1,17 +1,21 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useAuth, useReloadOnBackendChange } from "../../auth/AuthContext"
 import {
   createApiKeyApi,
+  fetchApplicationsApi,
   fetchApiKeysApi,
   fetchEnabledApplicationsApi,
   revokeApiKeyApi,
   type APIKey,
   type APIKeyCreateRequest,
+  type Application,
   type SimpleApplication,
 } from "../../api/client"
 import { showErrorToast, showSuccessToast } from "../../api/toast"
 import { Modal } from "../../components/Modal"
 import { ListErrorState } from "../../components/ListErrorState"
+import { ListScopeFilter, type ListScope } from "../../components/ListScopeFilter"
+import { isMyApplication } from "../../lib/ownership"
 import { Button } from "../../components/ui/button"
 import { Card, CardContent } from "../../components/ui/card"
 import { DialogFooter } from "../../components/ui/dialog"
@@ -39,6 +43,10 @@ export default function APIKeyPage() {
   const isAdmin = user?.is_admin === true
 
   const [apiKeys, setApiKeys] = useState<APIKey[]>([])
+  const [allApplications, setAllApplications] = useState<Application[]>([])
+  const [ownershipReady, setOwnershipReady] = useState(false)
+  const [ownershipError, setOwnershipError] = useState(false)
+  const [scope, setScope] = useState<ListScope>("mine")
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
 
@@ -57,9 +65,33 @@ export default function APIKeyPage() {
   const loadApiKeys = async () => {
     setLoading(true)
     setLoadError(false)
+    setOwnershipError(false)
     try {
-      const resp = await fetchApiKeysApi(accessToken ?? undefined)
-      setApiKeys(resp.data)
+      if (!isAdmin) {
+        // 后端对普通用户仅返回本人已启用应用下的 APIKey，无需额外请求应用列表。
+        const resp = await fetchApiKeysApi(accessToken ?? undefined)
+        setApiKeys(resp.data)
+        setAllApplications([])
+        setOwnershipReady(true)
+        return
+      }
+      const [keysResult, appsResult] = await Promise.allSettled([
+        fetchApiKeysApi(accessToken ?? undefined),
+        fetchApplicationsApi(accessToken ?? undefined),
+      ])
+      if (keysResult.status === "rejected") {
+        setLoadError(true)
+        return
+      }
+      setApiKeys(keysResult.value.data)
+      if (appsResult.status === "fulfilled") {
+        setAllApplications(appsResult.value.data)
+        setOwnershipReady(true)
+      } else {
+        setAllApplications([])
+        setOwnershipReady(false)
+        setOwnershipError(true)
+      }
     } catch {
       // 错误已由 api client toast 展示
       setLoadError(true)
@@ -71,8 +103,24 @@ export default function APIKeyPage() {
   useEffect(() => {
     void loadApiKeys()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [isAdmin])
   useReloadOnBackendChange(() => { void loadApiKeys() })
+
+  const myApplicationIds = useMemo(
+    () => new Set(
+      allApplications
+        .filter((app) => isMyApplication(app, user))
+        .map((app) => app.id),
+    ),
+    [allApplications, user],
+  )
+  const myApiKeys = useMemo(() => {
+    if (!isAdmin) return apiKeys
+    if (!ownershipReady) return []
+    return apiKeys.filter((item) => myApplicationIds.has(item.application.id))
+  }, [apiKeys, isAdmin, myApplicationIds, ownershipReady])
+  const effectiveScope: ListScope = isAdmin && ownershipError ? "all" : scope
+  const visibleApiKeys = effectiveScope === "mine" ? myApiKeys : apiKeys
 
   const openCreateModal = () => {
     setShowCreateModal(true)
@@ -175,6 +223,41 @@ export default function APIKeyPage() {
         </div>
       </div>
 
+      {!loadError ? (
+        <ListScopeFilter
+          value={effectiveScope}
+          onValueChange={setScope}
+          ariaLabel="APIKey 范围"
+          mineDisabled={isAdmin && ownershipError}
+          mineCount={loading || (isAdmin && !ownershipReady) ? undefined : myApiKeys.length}
+          allCount={loading ? undefined : apiKeys.length}
+          hint={
+            loading
+              ? undefined
+              : isAdmin && ownershipError
+                ? (
+                  <>
+                    <span>应用归属加载失败，暂仅显示全部</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => void loadApiKeys()}
+                    >
+                      重试
+                    </Button>
+                  </>
+                )
+                : !isAdmin
+                  ? "当前账号仅返回本人应用下的 APIKey"
+                  : effectiveScope === "mine"
+                    ? "仅展示我创建的应用下的 APIKey"
+                    : "展示系统全部 APIKey"
+          }
+        />
+      ) : null}
+
       {loading ? (
         <BrandLoading label="正在加载 APIKey 列表..." />
       ) : loadError ? (
@@ -192,9 +275,27 @@ export default function APIKeyPage() {
             </div>
           </CardContent>
         </Card>
+      ) : visibleApiKeys.length === 0 ? (
+        <Card className="flex min-h-[160px] flex-col items-center justify-center border-dashed bg-muted/40">
+          <CardContent className="flex flex-col items-center gap-2 pt-0 text-center">
+            <div className="text-sm font-medium text-foreground">暂无我创建的 APIKey</div>
+            <div className="text-xs text-muted-foreground">
+              你可以点击右上角「新建 APIKey」，或切换到「全部」查看其他应用的 APIKey。
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              onClick={() => setScope("all")}
+            >
+              查看全部 APIKey（{apiKeys.length}）
+            </Button>
+          </CardContent>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {apiKeys.map((item) => (
+          {visibleApiKeys.map((item) => (
             <Card key={item.id} className="flex flex-col">
               <CardContent className="pt-4 text-[11px] text-muted-foreground">
                 <div className="mb-3 flex items-start justify-between gap-3">
