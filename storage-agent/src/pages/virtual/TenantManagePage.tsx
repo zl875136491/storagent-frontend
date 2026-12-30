@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { ChevronLeft, ChevronRight, Database, Eye, File, Loader2, Plus, Search, ShieldAlert } from "lucide-react"
+import { ChevronLeft, ChevronRight, Database, Eye, File, KeyRound, Loader2, Plus, Search, ShieldAlert, SlidersHorizontal, Snowflake, Trash2 } from "lucide-react"
 import {
   consoleTenantAction,
   createConsoleTenant,
@@ -10,20 +10,37 @@ import {
   issueConsoleKey,
   listTenantObjects,
   revokeConsoleKey,
+  updateConsoleAccountQuota,
   updateConsoleQuota,
+  type ConsoleAccount,
   type ConsoleSession,
   type TenantCreateResult,
   type TenantKeyMeta,
   VirtualStorageApiError,
   type VirtualTenant,
 } from "../../api/virtualStorage"
+import { showSuccessToast } from "../../api/toast"
 import { useAuth } from "../../auth/AuthContext"
 import { Modal } from "../../components/Modal"
+import { AccountQuotaModal, DualQuotaInputs } from "../../components/virtual/VirtualQuotaComponents"
 import { Button } from "../../components/ui/button"
 import { Input } from "../../components/ui/input"
 import { Label } from "../../components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table"
+import { formatDateTime } from "../../lib/format"
 import { useDocumentTitle } from "../../lib/useDocumentTitle"
+import {
+  accountOccupiedObjects,
+  composeBytes,
+  decomposeBytes,
+  formatObjectCount,
+  formatQuotaBytes,
+  parseQuotaObjects,
+  QUOTA_UNIT_BYTES,
+  quotaPercent,
+  suggestQuotaObjects,
+  type QuotaUnit,
+} from "../../lib/virtualQuota"
 
 const PAGE_SIZES = [25, 50, 100] as const
 const STATE_LABEL: Record<string, string> = {
@@ -34,16 +51,12 @@ const STATE_LABEL: Record<string, string> = {
   retired: "已注销",
 }
 
-function formatBytes(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return "0 B"
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"]
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
-  const scaled = value / 1024 ** index
-  return `${scaled >= 100 || index === 0 ? scaled.toFixed(0) : scaled.toFixed(1)} ${units[index]}`
-}
-
 function occupiedBytes(tenant: VirtualTenant): number {
   return tenant.quota_bytes_used + tenant.quota_bytes_reserved + tenant.quota_bytes_trashed
+}
+
+function occupiedObjects(tenant: VirtualTenant): number {
+  return tenant.quota_objects_used + tenant.quota_objects_reserved + tenant.quota_objects_trashed
 }
 
 function messageOf(error: unknown): string {
@@ -70,8 +83,15 @@ export default function TenantManagePage() {
   const [issuedKey, setIssuedKey] = useState<TenantCreateResult | null>(null)
   const [heldKey, setHeldKey] = useState("")
   const [detail, setDetail] = useState<VirtualTenant | null>(null)
+  const [detailTab, setDetailTab] = useState<"quota" | "access">("quota")
   const [keys, setKeys] = useState<TenantKeyMeta[]>([])
-  const [quotaForm, setQuotaForm] = useState({ quota_bytes: "", quota_objects: "" })
+  const [quotaAmount, setQuotaAmount] = useState("")
+  const [quotaUnit, setQuotaUnit] = useState<QuotaUnit>("GB")
+  const [quotaObjects, setQuotaObjects] = useState("")
+  const [quotaAutoObjects, setQuotaAutoObjects] = useState(false)
+  const [savingQuota, setSavingQuota] = useState(false)
+  const [accountQuotaOpen, setAccountQuotaOpen] = useState(false)
+  const [adjustingAccountQuota, setAdjustingAccountQuota] = useState(false)
   const [confirmAction, setConfirmAction] = useState<"freeze" | "retire" | null>(null)
   const [acting, setActing] = useState(false)
   const requestSeq = useRef(0)
@@ -135,13 +155,22 @@ export default function TenantManagePage() {
   const pageRows = visible.slice((safePage - 1) * pageSize, safePage * pageSize)
   const firstRow = visible.length === 0 ? 0 : (safePage - 1) * pageSize + 1
   const lastRow = Math.min(safePage * pageSize, visible.length)
-  const maxOccupied = pageRows.reduce((max, tenant) => Math.max(max, occupiedBytes(tenant)), 0)
   const roleLabel = session?.role === "admin" ? "管理员" : session?.role === "virtual" ? "虚拟账号" : "普通账号"
   const canCreate = session?.role === "admin" || session?.role === "virtual"
+  const isAdmin = session?.role === "admin"
+
+  function syncQuotaFormFromTenant(tenant: VirtualTenant) {
+    const space = decomposeBytes(tenant.quota_bytes_total, "GB")
+    setQuotaAmount(space.amount)
+    setQuotaUnit(space.unit)
+    setQuotaObjects(String(tenant.quota_objects_total))
+    setQuotaAutoObjects(tenant.quota_objects_total === suggestQuotaObjects(tenant.quota_bytes_total))
+  }
 
   async function openDetail(tenant: VirtualTenant) {
     setDetail(tenant)
-    setQuotaForm({ quota_bytes: String(tenant.quota_bytes_total), quota_objects: String(tenant.quota_objects_total) })
+    setDetailTab("quota")
+    syncQuotaFormFromTenant(tenant)
     setKeys([])
     if (!accessToken || !accountId) return
     try {
@@ -151,7 +180,12 @@ export default function TenantManagePage() {
     }
   }
 
-  async function submitCreate(form: { logical_name: string; tenant_credential: string; quota_bytes: string; quota_objects: string }) {
+  async function submitCreate(form: {
+    logical_name: string
+    tenant_credential: string
+    quota_bytes: number
+    quota_objects: number
+  }) {
     if (!accessToken || !accountId) return
     setCreating(true)
     setError("")
@@ -159,8 +193,8 @@ export default function TenantManagePage() {
       const created = await createConsoleTenant(accessToken, accountId, {
         logical_name: form.logical_name.trim(),
         tenant_credential: form.tenant_credential.trim() || undefined,
-        quota_bytes: Number(form.quota_bytes),
-        quota_objects: Number(form.quota_objects),
+        quota_bytes: form.quota_bytes,
+        quota_objects: form.quota_objects,
         idempotency_key: crypto.randomUUID(),
       })
       setIssuedKey(created)
@@ -176,14 +210,47 @@ export default function TenantManagePage() {
   }
 
   async function saveQuota() {
-    if (!accessToken || !accountId || !detail) return
+    if (!accessToken || !accountId || !detail || savingQuota) return
+    const nextBytes = composeBytes(quotaAmount, quotaUnit)
+    const nextObjects = parseQuotaObjects(quotaObjects)
+    if (nextBytes === null || nextObjects === null) {
+      setError("请输入有效的空间配额和非负整数对象数配额")
+      return
+    }
+    setSavingQuota(true)
     setError("")
     try {
-      const updated = await updateConsoleQuota(accessToken, accountId, detail, Number(quotaForm.quota_bytes), Number(quotaForm.quota_objects))
-      setDetail(updated)
+      await updateConsoleQuota(accessToken, accountId, detail, nextBytes, nextObjects)
+      setDetail(null)
+      showSuccessToast("租户配额已更新")
       await loadTenants(accountId)
+      await loadSession()
     } catch (caught) {
       setError(messageOf(caught))
+    } finally {
+      setSavingQuota(false)
+    }
+  }
+
+  async function submitAccountQuota(payload: {
+    quota_bytes: number
+    quota_objects: number
+    revision: number
+    reason: string
+  }) {
+    if (!accessToken || !selectedAccount) return
+    setAdjustingAccountQuota(true)
+    setError("")
+    try {
+      await updateConsoleAccountQuota(accessToken, selectedAccount.account_id, payload)
+      setAccountQuotaOpen(false)
+      showSuccessToast("虚拟账号配额已更新")
+      await loadSession()
+      await loadTenants(selectedAccount.account_id)
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setAdjustingAccountQuota(false)
     }
   }
 
@@ -204,6 +271,7 @@ export default function TenantManagePage() {
           if (operation.state === "succeeded" || operation.state === "cancelled") break
           await new Promise((resolve) => window.setTimeout(resolve, 1000))
         }
+        await loadSession()
       } else {
         await loadTenants(accountId)
       }
@@ -261,12 +329,14 @@ export default function TenantManagePage() {
     )
   }
 
+  const selectedOccupiedObjects = selectedAccount ? accountOccupiedObjects(selectedAccount) : 0
+
   return (
     <div className="flex min-h-[calc(100vh-8rem)] flex-col text-foreground" data-testid="tenant-https-page">
       {progress ? <p className="mb-2 text-sm text-muted-foreground" data-testid="tenant-progress">{progress}</p> : null}
       {error ? <div className="mb-2 flex items-start gap-2 rounded-xl bg-destructive/10 px-4 py-3 text-sm text-destructive" data-testid="tenant-error"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" /><span>{error}</span></div> : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-muted/40">
-        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/70 bg-background/70 px-3 py-2 text-[11px]">
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/70 bg-background/70 px-3 py-2 text-[11px]">
           <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
             <Database className="h-3.5 w-3.5 text-primary" aria-hidden />
             虚拟账号租户列表
@@ -277,12 +347,21 @@ export default function TenantManagePage() {
             <span data-testid="vs-role">{roleLabel}</span>
             {" · "}
             {visible.length.toLocaleString("zh-CN")} 个租户
-            {" · "}
-            <span data-testid="vs-account-quota">
-              已占用 / 总配额 {selectedAccount ? `${formatBytes(selectedAccount.occupied_bytes)} / ${formatBytes(selectedAccount.quota_bytes_total)}` : "—"}
-            </span>
           </span>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-1.5">
+            {isAdmin && selectedAccount ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 rounded-md px-2.5"
+                data-testid="vs-adjust-account-quota"
+                onClick={() => setAccountQuotaOpen(true)}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                调整账号配额
+              </Button>
+            ) : null}
             {canCreate ? (
               <Button type="button" size="sm" className="h-7 rounded-md px-2.5" data-testid="vs-create-tenant" disabled={!accountId} onClick={() => setCreateOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
@@ -291,6 +370,43 @@ export default function TenantManagePage() {
             ) : null}
           </div>
         </div>
+
+        {selectedAccount ? (
+          <div
+            className="grid grid-cols-1 gap-3 border-b border-border/70 bg-background/50 px-3 py-2 text-[11px] sm:grid-cols-2"
+            data-testid="vs-account-quota"
+          >
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-foreground">空间量</span>
+                <span className="font-mono text-muted-foreground">
+                  已占 {formatQuotaBytes(selectedAccount.occupied_bytes)} · 已分配 {formatQuotaBytes(selectedAccount.quota_bytes_allocated)} / {formatQuotaBytes(selectedAccount.quota_bytes_total)}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <span
+                  className="block h-full rounded-full bg-primary/80"
+                  style={{ width: `${quotaPercent(selectedAccount.quota_bytes_allocated, selectedAccount.quota_bytes_total)}%` }}
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-foreground">对象数</span>
+                <span className="font-mono text-muted-foreground">
+                  已占 {formatObjectCount(selectedOccupiedObjects)} · 已分配 {formatObjectCount(selectedAccount.quota_objects_allocated)} / {formatObjectCount(selectedAccount.quota_objects_total)} 个
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <span
+                  className="block h-full rounded-full bg-primary/80"
+                  style={{ width: `${quotaPercent(selectedAccount.quota_objects_allocated, selectedAccount.quota_objects_total)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-background/40 px-3 py-2">
           <select
             id="vs-account"
@@ -334,15 +450,17 @@ export default function TenantManagePage() {
               <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm">
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="min-w-[190px] pl-3">租户名</TableHead>
-                  <TableHead className="min-w-[220px]">外部 ID</TableHead>
-                  <TableHead className="min-w-[100px]">状态</TableHead>
-                  <TableHead className="w-36 text-right">占用</TableHead>
-                  <TableHead className="w-24 pr-3 text-right">操作</TableHead>
+                  <TableHead className="min-w-[200px]">外部 ID</TableHead>
+                  <TableHead className="min-w-[90px]">状态</TableHead>
+                  <TableHead className="w-40 text-right">空间占用</TableHead>
+                  <TableHead className="w-40 text-right">对象占用</TableHead>
+                  <TableHead className="w-20 pr-3 text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {pageRows.map((tenant) => {
-                  const used = occupiedBytes(tenant)
+                  const usedBytes = occupiedBytes(tenant)
+                  const usedObjects = occupiedObjects(tenant)
                   return (
                     <TableRow key={tenant.tenant_id}>
                       <TableCell className="max-w-[260px] pl-3">
@@ -354,13 +472,21 @@ export default function TenantManagePage() {
                           </div>
                         </div>
                       </TableCell>
-                      <TableCell className="max-w-[320px]"><span className="block truncate font-mono text-[11px] text-muted-foreground">{tenant.external_tenant_id}</span></TableCell>
+                      <TableCell className="max-w-[280px]"><span className="block truncate font-mono text-[11px] text-muted-foreground">{tenant.external_tenant_id}</span></TableCell>
                       <TableCell>{STATE_LABEL[tenant.state] ?? tenant.state}</TableCell>
                       <TableCell className="text-right font-mono text-[11px]">
                         <div className="flex flex-col items-end gap-1">
-                          <span>{formatBytes(used)} / {formatBytes(tenant.quota_bytes_total)}</span>
-                          <span className="h-1 w-16 overflow-hidden rounded-full bg-muted">
-                            <span className="block h-full rounded-full bg-primary/80" style={{ width: `${maxOccupied > 0 ? Math.max((used / maxOccupied) * 100, used > 0 ? 4 : 0) : 0}%` }} />
+                          <span>{formatQuotaBytes(usedBytes)} / {formatQuotaBytes(tenant.quota_bytes_total)}</span>
+                          <span className="h-1 w-20 overflow-hidden rounded-full bg-muted">
+                            <span className="block h-full rounded-full bg-primary/80" style={{ width: `${quotaPercent(usedBytes, tenant.quota_bytes_total)}%` }} />
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-[11px]">
+                        <div className="flex flex-col items-end gap-1">
+                          <span>{formatObjectCount(usedObjects)} / {formatObjectCount(tenant.quota_objects_total)} 个</span>
+                          <span className="h-1 w-20 overflow-hidden rounded-full bg-muted">
+                            <span className="block h-full rounded-full bg-primary/80" style={{ width: `${quotaPercent(usedObjects, tenant.quota_objects_total)}%` }} />
                           </span>
                         </div>
                       </TableCell>
@@ -403,7 +529,22 @@ export default function TenantManagePage() {
         </div>
       </div>
 
-      {createOpen ? <CreateTenantModal creating={creating} onClose={() => !creating && setCreateOpen(false)} onSubmit={submitCreate} /> : null}
+      {createOpen ? (
+        <CreateTenantModal
+          account={selectedAccount}
+          creating={creating}
+          onClose={() => !creating && setCreateOpen(false)}
+          onSubmit={submitCreate}
+        />
+      ) : null}
+      {accountQuotaOpen && selectedAccount ? (
+        <AccountQuotaModal
+          account={selectedAccount}
+          submitting={adjustingAccountQuota}
+          onClose={() => setAccountQuotaOpen(false)}
+          onSubmit={submitAccountQuota}
+        />
+      ) : null}
       {issuedKey ? (
         <Modal title="租户凭证只显示这一次" onClose={() => setIssuedKey(null)}>
           <div className="space-y-3 text-sm">
@@ -413,34 +554,245 @@ export default function TenantManagePage() {
           </div>
         </Modal>
       ) : null}
-      {detail ? (
-        <Modal title={`${detail.logical_name} 的详情`} onClose={() => setDetail(null)}>
-          <div className="space-y-4 text-sm" data-testid="tenant-detail">
-            <p className="text-xs text-muted-foreground">状态 {STATE_LABEL[detail.state] ?? detail.state} · 版本 {detail.revision}</p>
-            <div className="grid gap-3 md:grid-cols-2">
-              <Field label="字节配额" value={quotaForm.quota_bytes} onChange={(value) => setQuotaForm({ ...quotaForm, quota_bytes: value })} />
-              <Field label="对象数配额" value={quotaForm.quota_objects} onChange={(value) => setQuotaForm({ ...quotaForm, quota_objects: value })} />
-            </div>
-            <Button size="sm" data-testid="vs-save-quota" onClick={() => void saveQuota()}>保存配额</Button>
-            <div className="flex flex-wrap gap-2">
-              {detail.state === "active" ? <Button size="sm" variant="outline" data-testid="vs-freeze" onClick={() => setConfirmAction("freeze")}>冻结</Button> : null}
-              {detail.state === "frozen" ? <Button size="sm" variant="outline" data-testid="vs-unfreeze" onClick={() => void runAction("unfreeze")}>解冻</Button> : null}
-              {detail.state === "active" || detail.state === "frozen" ? <Button size="sm" variant="destructive" data-testid="vs-retire" onClick={() => setConfirmAction("retire")}>注销</Button> : null}
-              {detail.state === "retiring" && !detail.purge_started ? <Button size="sm" variant="outline" data-testid="vs-cancel-retire" onClick={() => void runAction("cancel-retire")}>撤销注销</Button> : null}
-              <Button size="sm" data-testid="vs-rotate-key" onClick={() => void rotateKey()}>签发新 Key</Button>
-              {heldKey ? <Button size="sm" variant="outline" data-testid="vs-data-plane" onClick={() => void checkDataPlane()}>检查数据面</Button> : null}
-            </div>
-            <div className="space-y-2">
-              {keys.length === 0 ? <p className="text-muted-foreground">还没有 Key 记录</p> : keys.map((item) => (
-                <div key={item.key_id} className="flex items-center justify-between gap-2 rounded-xl bg-muted/50 px-3 py-2">
-                  <span className="font-mono text-xs">{item.key_hint} · {item.enabled ? "有效" : "已吊销"}</span>
-                  {item.enabled ? <Button size="sm" variant="destructive" onClick={() => void revokeKey(item.key_id)}>吊销</Button> : null}
+      {detail ? (() => {
+        const detailUsedBytes = occupiedBytes(detail)
+        const detailUsedObjects = occupiedObjects(detail)
+        const draftBytes = composeBytes(quotaAmount, quotaUnit)
+        const draftObjects = parseQuotaObjects(quotaObjects)
+        const quotaInvalid = draftBytes === null
+          || draftObjects === null
+          || draftBytes < detailUsedBytes
+          || draftObjects < detailUsedObjects
+        const isActive = detail.state === "active"
+        const isFrozen = detail.state === "frozen"
+        const stateTone = isActive
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200"
+          : isFrozen
+            ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-200"
+            : "border-border bg-muted text-muted-foreground"
+        return (
+          <Modal
+            title={detail.logical_name}
+            contentClassName="max-w-xl"
+            onClose={() => setDetail(null)}
+          >
+            <div className="space-y-4 text-sm" data-testid="tenant-detail">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${stateTone}`}>
+                  {STATE_LABEL[detail.state] ?? detail.state}
+                </span>
+                <span className="font-mono">{detail.external_tenant_id}</span>
+                <span>·</span>
+                <span>第 {detail.generation} 代</span>
+                <span>·</span>
+                <span>版本 {detail.revision}</span>
+              </div>
+
+              <div className="inline-flex w-full rounded-xl border border-border bg-muted/40 p-1" role="tablist" aria-label="租户详情分栏">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === "quota"}
+                  data-testid="tenant-tab-quota"
+                  onClick={() => setDetailTab("quota")}
+                  className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${detailTab === "quota" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  配额与占用
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === "access"}
+                  data-testid="tenant-tab-access"
+                  onClick={() => setDetailTab("access")}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${detailTab === "access" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden />
+                  Key 与生命周期
+                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                    {keys.filter((item) => item.enabled).length}
+                  </span>
+                </button>
+              </div>
+
+              {detailTab === "quota" ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 rounded-xl border border-border/70 bg-muted/30 p-3.5 text-xs sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">空间占用</span>
+                        <span className="font-mono font-medium text-foreground">
+                          {formatQuotaBytes(detailUsedBytes)} / {formatQuotaBytes(detail.quota_bytes_total)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <span
+                          className="block h-full rounded-full bg-primary/80"
+                          style={{ width: `${quotaPercent(detailUsedBytes, detail.quota_bytes_total)}%` }}
+                        />
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        已用 {formatQuotaBytes(detail.quota_bytes_used)} · 预留 {formatQuotaBytes(detail.quota_bytes_reserved)} · 回收站 {formatQuotaBytes(detail.quota_bytes_trashed)}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted-foreground">对象占用</span>
+                        <span className="font-mono font-medium text-foreground">
+                          {formatObjectCount(detailUsedObjects)} / {formatObjectCount(detail.quota_objects_total)} 个
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <span
+                          className="block h-full rounded-full bg-primary/80"
+                          style={{ width: `${quotaPercent(detailUsedObjects, detail.quota_objects_total)}%` }}
+                        />
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        已用 {formatObjectCount(detail.quota_objects_used)} · 预留 {formatObjectCount(detail.quota_objects_reserved)} · 回收站 {formatObjectCount(detail.quota_objects_trashed)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <DualQuotaInputs
+                    idPrefix="tenant-detail-quota"
+                    spaceAmount={quotaAmount}
+                    spaceUnit={quotaUnit}
+                    objectsValue={quotaObjects}
+                    autoObjects={quotaAutoObjects}
+                    onSpaceAmountChange={setQuotaAmount}
+                    onSpaceUnitChange={setQuotaUnit}
+                    onObjectsChange={setQuotaObjects}
+                    onAutoObjectsChange={setQuotaAutoObjects}
+                    spaceLabel="空间配额"
+                    objectsLabel="对象配额"
+                    spaceTestId="field-空间配额"
+                    unitTestId="field-空间配额单位"
+                    objectsTestId="field-对象数配额"
+                    minBytes={detailUsedBytes}
+                    minObjects={detailUsedObjects}
+                  />
+
+                  <div className="flex justify-end gap-2 border-t border-border/70 pt-3">
+                    <Button type="button" variant="outline" size="sm" onClick={() => setDetail(null)}>关闭</Button>
+                    <Button size="sm" data-testid="vs-save-quota" disabled={savingQuota || quotaInvalid} onClick={() => void saveQuota()}>
+                      {savingQuota ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+                      保存配额
+                    </Button>
+                  </div>
                 </div>
-              ))}
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-border/70 bg-muted/20 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+                      <div>
+                        <div className="text-xs font-medium text-foreground">API Key 凭证</div>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">吊销仅作废对应 Key，租户数据与配额不受影响。</p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {heldKey ? (
+                          <Button size="sm" variant="outline" className="h-7 rounded-lg px-2.5" data-testid="vs-data-plane" onClick={() => void checkDataPlane()}>
+                            检查数据面
+                          </Button>
+                        ) : null}
+                        <Button size="sm" className="h-7 rounded-lg px-2.5" data-testid="vs-rotate-key" onClick={() => void rotateKey()}>
+                          <Plus className="mr-1 h-3 w-3" />
+                          签发新 Key
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="mt-2.5 space-y-2">
+                      {keys.length === 0 ? (
+                        <p className="py-3 text-center text-xs text-muted-foreground">还没有 API Key 记录</p>
+                      ) : keys.map((item) => (
+                        <div key={item.key_id} className="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-background/70 px-3 py-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs text-foreground">{item.key_hint}</span>
+                              <span className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${item.enabled ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-200" : "border-border bg-muted text-muted-foreground"}`}>
+                                {item.enabled ? "有效" : "已吊销"}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-muted-foreground">
+                              过期时间：{item.expires_at ? formatDateTime(item.expires_at) : "—"}
+                            </div>
+                          </div>
+                          {item.enabled ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 shrink-0 rounded-lg border-destructive/40 px-2.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => void revokeKey(item.key_id)}
+                            >
+                              吊销 Key
+                            </Button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-destructive/25 bg-destructive/5 p-3.5">
+                    <div className="text-xs font-medium text-foreground">租户生命周期</div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">与「吊销 Key」不同，以下操作直接作用于整个租户。</p>
+                    <div className="mt-3 divide-y divide-border/60">
+                      {(detail.state === "active" || detail.state === "frozen") ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-foreground">{detail.state === "active" ? "冻结租户" : "解冻租户"}</div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {detail.state === "active" ? "暂停新数据写入，保留已有数据，可随时解冻。" : "恢复租户的正常写入权限。"}
+                            </div>
+                          </div>
+                          {detail.state === "active" ? (
+                            <Button size="sm" variant="outline" className="h-7 shrink-0 rounded-lg px-2.5" data-testid="vs-freeze" onClick={() => setConfirmAction("freeze")}>
+                              <Snowflake className="mr-1 h-3 w-3" />
+                              冻结租户
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" className="h-7 shrink-0 rounded-lg px-2.5" data-testid="vs-unfreeze" onClick={() => void runAction("unfreeze")}>
+                              解冻租户
+                            </Button>
+                          )}
+                        </div>
+                      ) : null}
+
+                      {(detail.state === "active" || detail.state === "frozen") ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 py-2.5 last:pb-0">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-destructive">注销租户</div>
+                            <div className="text-[11px] text-muted-foreground">进入清除流程并回收配额；清除开始后不可撤销。</div>
+                          </div>
+                          <Button size="sm" variant="destructive" className="h-7 shrink-0 rounded-lg px-2.5" data-testid="vs-retire" onClick={() => setConfirmAction("retire")}>
+                            <Trash2 className="mr-1 h-3 w-3" />
+                            注销租户
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {detail.state === "retiring" && !detail.purge_started ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 py-2.5 last:pb-0">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-foreground">撤销注销</div>
+                            <div className="text-[11px] text-muted-foreground">清除尚未开始，可立即取消注销并恢复租户。</div>
+                          </div>
+                          <Button size="sm" variant="outline" className="h-7 shrink-0 rounded-lg px-2.5" data-testid="vs-cancel-retire" onClick={() => void runAction("cancel-retire")}>
+                            撤销注销
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {detail.state === "retired" || detail.state === "purge_pending" || (detail.state === "retiring" && detail.purge_started) ? (
+                        <p className="py-2 text-xs text-muted-foreground">当前租户处于「{STATE_LABEL[detail.state] ?? detail.state}」状态，暂无可执行生命周期操作。</p>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        </Modal>
-      ) : null}
+          </Modal>
+        )
+      })() : null}
       {confirmAction && detail ? (
         <Modal title={confirmAction === "freeze" ? "确认冻结" : "确认注销"} onClose={() => !acting && setConfirmAction(null)}>
           <div className="space-y-4 text-sm">
@@ -456,21 +808,90 @@ export default function TenantManagePage() {
   )
 }
 
-function CreateTenantModal({ creating, onClose, onSubmit }: {
+function CreateTenantModal({ account, creating, onClose, onSubmit }: {
+  account: ConsoleAccount | null
   creating: boolean
   onClose: () => void
-  onSubmit: (form: { logical_name: string; tenant_credential: string; quota_bytes: string; quota_objects: string }) => Promise<void>
+  onSubmit: (form: {
+    logical_name: string
+    tenant_credential: string
+    quota_bytes: number
+    quota_objects: number
+  }) => Promise<void>
 }) {
-  const [form, setForm] = useState({ logical_name: "", tenant_credential: "", quota_bytes: "1048576", quota_objects: "20" })
+  const remainingBytes = account ? Math.max(0, account.quota_bytes_total - account.quota_bytes_allocated) : undefined
+  const remainingObjects = account ? Math.max(0, account.quota_objects_total - account.quota_objects_allocated) : undefined
+  const useSmallDefault = remainingBytes !== undefined && remainingBytes < QUOTA_UNIT_BYTES.GB
+  const defaultUnit: QuotaUnit = useSmallDefault ? "MB" : "GB"
+  const defaultAmount = useSmallDefault ? "100" : "1"
+  const defaultBytes = Number(defaultAmount) * QUOTA_UNIT_BYTES[defaultUnit]
+
+  const [logicalName, setLogicalName] = useState("")
+  const [tenantCredential, setTenantCredential] = useState("")
+  const [spaceAmount, setSpaceAmount] = useState(defaultAmount)
+  const [spaceUnit, setSpaceUnit] = useState<QuotaUnit>(defaultUnit)
+  const [objectsValue, setObjectsValue] = useState(String(suggestQuotaObjects(defaultBytes)))
+  const [autoObjects, setAutoObjects] = useState(true)
+  const [localError, setLocalError] = useState("")
+
+  const targetBytes = composeBytes(spaceAmount, spaceUnit)
+  const targetObjects = parseQuotaObjects(objectsValue)
+  const overLimit = (remainingBytes !== undefined && targetBytes !== null && targetBytes > remainingBytes)
+    || (remainingObjects !== undefined && targetObjects !== null && targetObjects > remainingObjects)
+
+  function handleSubmit() {
+    setLocalError("")
+    if (targetBytes === null || targetBytes <= 0) {
+      setLocalError("请输入大于 0 的有效空间配额")
+      return
+    }
+    if (targetObjects === null) {
+      setLocalError("请输入有效的非负整数对象配额")
+      return
+    }
+    if (overLimit) {
+      setLocalError("所填配额超过虚拟账号剩余可分配额度")
+      return
+    }
+    void onSubmit({
+      logical_name: logicalName,
+      tenant_credential: tenantCredential,
+      quota_bytes: targetBytes,
+      quota_objects: targetObjects,
+    })
+  }
+
   return (
     <Modal title="创建租户" onClose={onClose}>
       <div className="grid gap-3">
-        <Field label="租户名" testId="field-租户名" value={form.logical_name} onChange={(value) => setForm({ ...form, logical_name: value })} />
-        <Field label="租户凭证" testId="field-租户凭证" value={form.tenant_credential} onChange={(value) => setForm({ ...form, tenant_credential: value })} />
+        {account ? (
+          <div className="rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+            账号剩余可分配：<span className="font-mono text-foreground">{formatQuotaBytes(remainingBytes ?? 0)}</span> / <span className="font-mono text-foreground">{formatObjectCount(remainingObjects ?? 0)} 个对象</span>
+          </div>
+        ) : null}
+        <Field label="租户名" testId="field-租户名" value={logicalName} onChange={setLogicalName} />
+        <Field label="租户凭证" testId="field-租户凭证" value={tenantCredential} onChange={setTenantCredential} />
         <p className="text-xs text-muted-foreground">留空则由服务端生成。明文只在创建成功时显示一次，列表和详情不会返回。</p>
-        <Field label="字节配额" testId="field-字节配额" value={form.quota_bytes} onChange={(value) => setForm({ ...form, quota_bytes: value })} />
-        <Field label="对象数配额" testId="field-对象数配额" value={form.quota_objects} onChange={(value) => setForm({ ...form, quota_objects: value })} />
-        <Button data-testid="vs-create-submit" disabled={creating || !form.logical_name.trim()} onClick={() => void onSubmit(form)}>
+        <DualQuotaInputs
+          idPrefix="create-tenant-quota"
+          spaceAmount={spaceAmount}
+          spaceUnit={spaceUnit}
+          objectsValue={objectsValue}
+          autoObjects={autoObjects}
+          onSpaceAmountChange={setSpaceAmount}
+          onSpaceUnitChange={setSpaceUnit}
+          onObjectsChange={setObjectsValue}
+          onAutoObjectsChange={setAutoObjects}
+          spaceLabel="空间配额"
+          objectsLabel="对象配额"
+          spaceTestId="field-字节配额"
+          unitTestId="field-空间配额单位"
+          objectsTestId="field-对象数配额"
+          maxBytes={remainingBytes}
+          maxObjects={remainingObjects}
+        />
+        {localError ? <p className="text-xs text-destructive">{localError}</p> : null}
+        <Button data-testid="vs-create-submit" disabled={creating || !logicalName.trim() || overLimit} onClick={handleSubmit}>
           {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : null}创建
         </Button>
       </div>
@@ -482,7 +903,7 @@ function Field({ label, value, onChange, testId }: { label: string; value: strin
   return (
     <div>
       <Label>{label}</Label>
-      <Input data-testid={testId ?? `field-${label}`} value={value} onChange={(event) => onChange(event.target.value)} />
+      <Input data-testid={testId ?? `field-${label}`} value={value} onChange={(event) => onChange(event.target.value)} className="mt-1" />
     </div>
   )
 }

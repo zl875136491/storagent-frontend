@@ -181,6 +181,7 @@ async function sessionRequest<T>(path: string, token: string, init: RequestInit 
 
 export interface ConsoleAccount extends VirtualAccountView {
   occupied_bytes: number
+  occupied_objects?: number
 }
 
 export interface ConsoleSession {
@@ -214,6 +215,21 @@ export function updateConsoleQuota(token: string, accountId: string, tenant: Vir
     method: "PATCH",
     body: JSON.stringify({ quota_bytes: quotaBytes, quota_objects: quotaObjects, revision: tenant.revision }),
   })
+}
+
+export function updateConsoleAccountQuota(
+  token: string,
+  accountId: string,
+  payload: { quota_bytes: number; quota_objects: number; revision: number; reason?: string },
+) {
+  return sessionRequest<ConsoleAccount>(
+    `/api/v1/virtual-accounts/${encodeURIComponent(accountId)}/quota`,
+    token,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  )
 }
 
 export function consoleTenantAction(token: string, accountId: string, tenantId: string, action: "freeze" | "unfreeze" | "retire" | "cancel-retire") {
@@ -270,6 +286,15 @@ export interface AccountApplication {
   account_id: string
   init_error: string
   client_secret_delivery?: "open" | "missing" | "expired"
+  current_quota_bytes?: number
+  current_quota_objects?: number
+  quota_bytes_allocated?: number
+  quota_objects_allocated?: number
+  occupied_bytes?: number
+  occupied_objects?: number
+  account_revision?: number
+  created_at?: string
+  updated_at?: string
 }
 
 export interface ApplicationPageResult {
